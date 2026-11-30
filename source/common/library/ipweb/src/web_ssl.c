@@ -414,7 +414,13 @@ static void WebServerTls (void *p)
                   ctp        = xmalloc(XM_ID_WEB, sizeof(CLIENT_THREAD_PARAM));
                   ctp_stream = xcalloc(XM_ID_WEB, 1, sizeof(HTTP_STREAM));
                   
-                  if ((ctp != NULL) && (ctp_stream != NULL))
+                  /*
+                   * Fetch the socket structure here, the pointer must be
+                   * valid before the SSL context is attached to it (S-037).
+                   */
+                  pSock = lwip_socket_dbg_get_socket(csock);
+
+                  if ((ctp != NULL) && (ctp_stream != NULL) && (NULL != pSock) && (NULL != pSock->conn))
                   {
                      ctp->ctp_handler = HttpdClientHandler;
                      ctp->ctp_stream = ctp_stream;
@@ -432,7 +438,6 @@ static void WebServerTls (void *p)
                         nNumThreadsMaxTLS = nNumThreads;
                      }
                      
-                     pSock = lwip_socket_dbg_get_socket(csock);
                      pSock->conn->ssl = &Client->ssl;
 
                      OS_TaskCreate(&Client->TCB, WebClientTls, (void*)Client, (TASK_IP_WEB_TLS_SERVER_PRIORITY + 1),
@@ -446,7 +451,7 @@ static void WebServerTls (void *p)
                   }
                   else
                   {
-                     /* Memory error */
+                     /* Memory or socket error */
                      if (ctp != NULL)        xfree(ctp);
                      if (ctp_stream != NULL) xfree(ctp_stream);
                      

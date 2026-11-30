@@ -26,6 +26,7 @@ copy "prj\Flash Release\%ORG_NAME%.bin" .\build >NUL 2>&1
 ::
 copy .\build\fw.bin .\build\fw1.bin >NUL 2>&1
 copy .\build\fw.bin .\build\fw2.bin >NUL 2>&1
+copy .\build\fw.bin .\build\firmware.bin >NUL 2>&1
 move .\build\fw.bin .\build\%PRJ_NAME%.bin >NUL 2>&1
 
 ::

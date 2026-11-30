@@ -167,7 +167,7 @@ void *lwip_calloc (size_t n, size_t size)
 {
    void *p;
 
-   p = xcalloc(XM_ID_TLS, n, size);
+   p = xcalloc(XM_ID_IP, n, size);
 
    return(p);
 } /* lwip_calloc */

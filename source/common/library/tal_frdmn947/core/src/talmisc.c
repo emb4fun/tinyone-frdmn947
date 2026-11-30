@@ -4,32 +4,32 @@
 *  Copyright (c) 2013-2026 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
-*  Redistribution and use in source and binary forms, with or without 
-*  modification, are permitted provided that the following conditions 
+*  Redistribution and use in source and binary forms, with or without
+*  modification, are permitted provided that the following conditions
 *  are met:
-*  
-*  1. Redistributions of source code must retain the above copyright 
+*
+*  1. Redistributions of source code must retain the above copyright
 *     notice, this list of conditions and the following disclaimer.
 *
 *  2. Redistributions in binary form must reproduce the above copyright
-*     notice, this list of conditions and the following disclaimer in the 
+*     notice, this list of conditions and the following disclaimer in the
 *     documentation and/or other materials provided with the distribution.
 *
-*  3. Neither the name of the author nor the names of its contributors may 
-*     be used to endorse or promote products derived from this software 
+*  3. Neither the name of the author nor the names of its contributors may
+*     be used to endorse or promote products derived from this software
 *     without specific prior written permission.
 *
-*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS 
-*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT 
-*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS 
-*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL 
-*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, 
-*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
-*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS 
-*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED 
-*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, 
-*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF 
-*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
+*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 *  SUCH DAMAGE.
 **************************************************************************/
 #define __TALMISC_C__
@@ -63,19 +63,41 @@
 /*                                                                       */
 /*  In    : pRing, pBuffer, wElementSize, wElementCount                  */
 /*  Out   : none                                                         */
-/*  Return: none                                                         */
+/*  Return: TAL_OK / error cause                                         */
 /*************************************************************************/
-void tal_MISCRingSetup (TAL_MISC_RING *pRing, 
-                        uint8_t       *pBuffer, 
-                        uint16_t       wElementSize,
-                        uint16_t       wElementCount)
+TAL_RESULT tal_MISCRingSetup (TAL_MISC_RING *pRing,
+                              uint8_t       *pBuffer,
+                              uint16_t       wElementSize,
+                              uint16_t       wElementCount)
 {
-   pRing->pBuffer          = pBuffer;
-   pRing->wElementSize     = wElementSize;
-   pRing->wMaxElementCount = wElementCount; 
-   pRing->wInIndex         = 0;
-   pRing->wOutIndex        = 0;
-   pRing->wCount           = 0;    
+   TAL_RESULT Error = TAL_OK;
+
+   /* All parameters are mandatory (S-055): a NULL ring or buffer
+    * and a zero element size or count are a caller error. The
+    * byte offsets in Add/Get are calculated in 32 bit, so the
+    * ring itself may be larger than 64 KB. */
+   if ((pRing != NULL) && (pBuffer != NULL))
+   {
+      if ((wElementSize != 0) && (wElementCount != 0))
+      {
+         pRing->pBuffer          = pBuffer;
+         pRing->wElementSize     = wElementSize;
+         pRing->wMaxElementCount = wElementCount;
+         pRing->wInIndex         = 0;
+         pRing->wOutIndex        = 0;
+         pRing->wCount           = 0;
+      }
+      else
+      {
+         Error = TAL_ERR_PARAMETER;
+      }
+   }
+   else
+   {
+      Error = TAL_ERR_NULL_POINTER;
+   }
+
+   return(Error);
 } /* tal_MISCRingSetup */
 
 /*************************************************************************/
@@ -94,7 +116,7 @@ void tal_MISCRingReset (TAL_MISC_RING *pRing)
    pRing->wInIndex  = 0;
    pRing->wOutIndex = 0;
    pRing->wCount    = 0;
-   
+
    TAL_CPU_ENABLE_ALL_INTS();
 } /* tal_MISCRingReset */
 
@@ -110,13 +132,13 @@ void tal_MISCRingReset (TAL_MISC_RING *pRing)
 uint16_t tal_MISCRingGetFreeCount (TAL_MISC_RING *pRing)
 {
    uint16_t wCount;
-   
+
    TAL_CPU_DISABLE_ALL_INTS();
 
    wCount = pRing->wMaxElementCount - pRing->wCount;
-   
+
    TAL_CPU_ENABLE_ALL_INTS();
-   
+
    return(wCount);
 } /* tal_MISCRingGetFreeCount */
 
@@ -132,13 +154,13 @@ uint16_t tal_MISCRingGetFreeCount (TAL_MISC_RING *pRing)
 uint16_t tal_MISCRingGetUseCount (TAL_MISC_RING *pRing)
 {
    uint16_t wCount;
-   
+
    TAL_CPU_DISABLE_ALL_INTS();
 
    wCount = pRing->wCount;
-   
+
    TAL_CPU_ENABLE_ALL_INTS();
-   
+
    return(wCount);
 } /* tal_MISCRingGetUseCount */
 
@@ -154,31 +176,32 @@ uint16_t tal_MISCRingGetUseCount (TAL_MISC_RING *pRing)
 TAL_RESULT tal_MISCRingAdd (TAL_MISC_RING *pRing, uint8_t *pData)
 {
    TAL_RESULT Error = TAL_ERR_RING_FULL;
-   uint16_t  wIndex;
+   uint32_t  dIndex;
 
    TAL_CPU_DISABLE_ALL_INTS();
-   
+
    /* Check if a free entry is available */
    if (pRing->wCount != pRing->wMaxElementCount)
    {
       pRing->wCount++;
-      
-      wIndex = (uint16_t)(pRing->wInIndex * pRing->wElementSize);
-      
-      memcpy(&pRing->pBuffer[wIndex], pData, pRing->wElementSize);
-      
+
+      /* 32 bit byte offset, the ring may be larger than 64 KB (S-055) */
+      dIndex = (uint32_t)pRing->wInIndex * pRing->wElementSize;
+
+      memcpy(&pRing->pBuffer[dIndex], pData, pRing->wElementSize);
+
       pRing->wInIndex++;
-      
+
       if (pRing->wInIndex == pRing->wMaxElementCount)
       {
          pRing->wInIndex = 0;
       }
-      
+
       Error = TAL_OK;
    }
 
    TAL_CPU_ENABLE_ALL_INTS();
-   
+
    return(Error);
 } /* tal_MISCRingAdd */
 
@@ -194,32 +217,33 @@ TAL_RESULT tal_MISCRingAdd (TAL_MISC_RING *pRing, uint8_t *pData)
 TAL_RESULT tal_MISCRingGet (TAL_MISC_RING *pRing, uint8_t *pData)
 {
    TAL_RESULT Error = TAL_ERR_RING_EMPTY;
-   uint16_t  wIndex;
+   uint32_t  dIndex;
 
    TAL_CPU_DISABLE_ALL_INTS();
-   
+
    /* Check if an entry is available */
    if (pRing->wCount != 0)
    {
       pRing->wCount--;
-      
-      wIndex = (uint16_t)(pRing->wOutIndex * pRing->wElementSize);
-      
-      memcpy(pData, &pRing->pBuffer[wIndex], pRing->wElementSize);
-      
+
+      /* 32 bit byte offset, the ring may be larger than 64 KB (S-055) */
+      dIndex = (uint32_t)pRing->wOutIndex * pRing->wElementSize;
+
+      memcpy(pData, &pRing->pBuffer[dIndex], pRing->wElementSize);
+
       pRing->wOutIndex++;
-      
+
       if (pRing->wOutIndex == pRing->wMaxElementCount)
       {
          pRing->wOutIndex = 0;
       }
-      
+
       Error = TAL_OK;
    }
 
    TAL_CPU_ENABLE_ALL_INTS();
 
-   return(Error);   
+   return(Error);
 } /* tal_MISCRingGet */
 
 /*** EOF ***/

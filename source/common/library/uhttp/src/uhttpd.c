@@ -54,6 +54,7 @@
 
 #include "web_sid.h"
 #include "mod_api.h"
+#include "ipstack.h"
 
 #ifndef HTTP_MAX_REQUEST_SIZE
 #define HTTP_MAX_REQUEST_SIZE   64
@@ -356,6 +357,20 @@ int HttpParseHeader(HTTPD_SESSION *hs)
 
     /* Read the second word of the request. */
     got = StreamReadUntilChars(hs->s_stream, " \n", "\r", buf, HTTP_MAX_REQUEST_SIZE);
+    /*
+     * S-038: accept origin-form request targets only. UriUnescape() used to
+     * return NULL for anything that did not start with '/', and the assignment
+     * below overwrote the freshly allocated pointer with it, so every such
+     * request leaked that buffer and left req_url NULL for code that assumes a
+     * string (uhttpd.c strcmp's it once a session exists). Rejecting here,
+     * before anything has been allocated, closes both. Absolute-form targets
+     * are for proxies; this server has never accepted them.
+     */
+    if (*buf != '/') {
+        HttpSendError(hs, 400);
+        xfree(buf);
+        return -1;
+    }
     /* Expect a valid URI. */
     cp = strchr(buf, '?');
     if (cp) {
@@ -411,6 +426,18 @@ int HttpParseHeader(HTTPD_SESSION *hs)
         else if (strcasecmp(buf, ct_Content_Length) == 0) {
             got = StreamReadUntilChars(hs->s_stream, "\n", "\r", buf, HTTP_MAX_REQUEST_SIZE);
             hs->s_req.req_length = atol(buf);
+            /*
+             * S-001 support: a negative Content-Length used to reach
+             * IP_JSON_ParseHS() intact, where (uint16_t)-1 is 65535 - a 64 kB
+             * allocation for a one byte body. Clamp it to zero here. There is
+             * deliberately no upper bound at this level: firmware and web
+             * uploads legitimately carry multi megabyte bodies and read the
+             * same field, so the upper bound belongs to each consumer
+             * (WEB_JSON_MAX_BODY_SIZE for JSON).
+             */
+            if (hs->s_req.req_length < 0) {
+                hs->s_req.req_length = 0;
+            }
         }
         else if (strcasecmp(buf, ct_Content_Type) == 0) {
             strval = &hs->s_req.req_type;
@@ -463,6 +490,46 @@ int HttpRegisterRootPath(char *path)
     }
     return 0;
 }
+
+/*************************************************************************/
+/*  ExtIsPublic                                                          */
+/*                                                                       */
+/*  Check if a media extension is a public extension, which must not     */
+/*  be checked for a valid session. The match is token exact, with       */
+/*  sentinels on both sides of every token: the previous substring       */
+/*  check also matched fragments like "s" or "g", and an empty            */
+/*  extension was treated as public, see S-039 in                        */
+/*  security-review-findings.md.                                         */
+/*                                                                       */
+/*  In    : pExt                                                         */
+/*  Out   : none                                                         */
+/*  Return: 1 = public / 0 = must be checked                             */
+/*************************************************************************/
+static int ExtIsPublic (const char *pExt)
+{
+   static const char PubExt[] = ":bmp:css:gif:ico:jpg:js:png:svg:";
+   const char *pHit;
+   size_t      Len;
+   int         rc = 0;
+
+   if ((pExt != NULL) && (*pExt != '\0'))
+   {
+      /* Find the extension, then verify the sentinels around it */
+      Len  = strlen(pExt);
+      pHit = strstr(PubExt, pExt);
+      while (NULL != pHit)
+      {
+         if ((pHit > PubExt) && (':' == pHit[-1]) && (':' == pHit[Len]))
+         {
+            rc = 1;
+            break;
+         }
+         pHit = strstr(pHit + 1, pExt);
+      }
+   }
+
+   return(rc);
+} /* ExtIsPublic */
 
 void HttpdClientHandler(HTTP_STREAM *sp)
 {
@@ -564,7 +631,7 @@ void HttpdClientHandler(HTTP_STREAM *sp)
                else
                {
                   /* Only the following media_ext must not be checked */
-                  if (strstr("bmp:css:gif:ico:jpg:js:png:svg", mt->media_ext) != NULL)
+                  if (ExtIsPublic(mt->media_ext) != 0)
                   {
                      /* This is an allowed extension, and must not be checked */
                   }
@@ -666,6 +733,133 @@ void HttpdClientHandler(HTTP_STREAM *sp)
    }
 }
 
+/*
+ * Maximum number of host names which can be registered
+ * for the TLS redirection.
+ */
+#define HTTP_MAX_REDIRECT_HOSTS   4
+
+static char *RedirectHostList[HTTP_MAX_REDIRECT_HOSTS];
+
+/*************************************************************************/
+/*  HttpRegisterRedirectHost                                             */
+/*                                                                       */
+/*  Register a host name which is allowed to be used for the TLS         */
+/*  redirection. Only the registered names, and the own IP address,      */
+/*  will be used for the "Location" header, see S-006 in                 */
+/*  security-review-findings.md.                                         */
+/*                                                                       */
+/*  In    : pHost                                                        */
+/*  Out   : none                                                         */
+/*  Return: none                                                         */
+/*************************************************************************/
+void HttpRegisterRedirectHost (const char *pHost)
+{
+   int Index;
+
+   if (pHost != NULL)
+   {
+      for (Index = 0; Index < HTTP_MAX_REDIRECT_HOSTS; Index++)
+      {
+         if (NULL == RedirectHostList[Index])
+         {
+            RedirectHostList[Index] = xstrdup(XM_ID_WEB, pHost);
+            break;
+         }
+      }
+   }
+} /* HttpRegisterRedirectHost */
+
+/*************************************************************************/
+/*  GetRedirectHost                                                      */
+/*                                                                       */
+/*  Return the host which must be used for the TLS redirection. The      */
+/*  host name from the request will be used only, if it is a known       */
+/*  host, or the own IP address. In all other cases the own IP           */
+/*  address will be used as a secure fallback.                           */
+/*                                                                       */
+/*  In    : hs, pBuffer, Size                                            */
+/*  Out   : pBuffer                                                      */
+/*  Return: pHost                                                        */
+/*************************************************************************/
+static char *GetRedirectHost (HTTPD_SESSION *hs, char *pBuffer, size_t Size)
+{
+   char  *pHost = NULL;
+   char  *pPort;
+   char   IPAddr[16];
+   char   Temp[64];
+   int    Index;
+   size_t Len;
+
+   if ((hs != NULL) && (hs->s_req.req_host != NULL))
+   {
+      /*
+       * Make a local copy of the host, and cut off an optional
+       * port number, like "host:80".
+       */
+      Len = strlen(hs->s_req.req_host);
+      if (Len >= Size)
+      {
+         Len = Size - 1;
+      }
+      memcpy(pBuffer, hs->s_req.req_host, Len);
+      pBuffer[Len] = 0;
+
+      pPort = strchr(pBuffer, ':');
+      if (pPort != NULL)
+      {
+         *pPort = 0;
+      }
+
+      /* Check the host against the own IP address */
+      htoa(IP_IF_AddrGet(0), IPAddr, sizeof(IPAddr));
+      if (0 == strcasecmp(pBuffer, IPAddr))
+      {
+         pHost = pBuffer;
+      }
+
+      /* Check the host against the registered names */
+      for (Index = 0; (NULL == pHost) && (Index < HTTP_MAX_REDIRECT_HOSTS); Index++)
+      {
+         if (NULL != RedirectHostList[Index])
+         {
+            if (0 == strcasecmp(pBuffer, RedirectHostList[Index]))
+            {
+               pHost = pBuffer;
+            }
+            else
+            {
+               /*
+                * The host will also be checked with an appended
+                * ".local" suffix, this supports the host names
+                * which are registered by mDNS. The host itself
+                * will not be modified.
+                */
+               Len = strlen(RedirectHostList[Index]);
+               if ((Len + 6) < sizeof(Temp))
+               {
+                  memcpy(Temp, RedirectHostList[Index], Len);
+                  memcpy(&Temp[Len], ".local", 7);
+                  if (0 == strcasecmp(pBuffer, Temp))
+                  {
+                     pHost = pBuffer;
+                  }
+               }
+            }
+         }
+      }
+   }
+
+   if (NULL == pHost)
+   {
+      /* Fallback: use the own IP address */
+      htoa(IP_IF_AddrGet(0), pBuffer, (int)Size);
+      pHost = pBuffer;
+   }
+
+   return(pHost);
+} /* GetRedirectHost */
+
 void TlsRedirHandler(HTTP_STREAM *sp)
 {
    HTTPD_SESSION *hs;
@@ -678,7 +872,15 @@ void TlsRedirHandler(HTTP_STREAM *sp)
          req = &hs->s_req;
          
          if (HttpParseHeader(hs) == 0) {
-            HttpSendRedirection(hs, 307, "https://", req->req_host, "/", req->req_url, NULL);
+            char   HostBuffer[64];
+            char  *pHost;
+
+            /*
+             * Only a known host, or the own IP address, will be used
+             * for the redirection, see S-006 in security-review-findings.md.
+             */
+            pHost = GetRedirectHost(hs, HostBuffer, sizeof(HostBuffer));
+            HttpSendRedirection(hs, 307, "https://", pHost, "/", req->req_url, NULL);
             //HttpSendError(hs, 404);
             s_flush(sp);
          }

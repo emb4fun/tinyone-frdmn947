@@ -66,6 +66,17 @@
 
 #define WEB_UPLOAD_BUFFER_SIZE   (2*1024*1024)
 
+/*
+ * Maximum request body accepted by IP_JSON_ParseHS().
+ *
+ * This is deliberately separate from WEB_UPLOAD_BUFFER_SIZE: firmware and web
+ * uploads arrive as multipart bodies and are read through the CGI upload
+ * path, which must keep the 2 MB limit. JSON bodies (login, TOTP, certificate
+ * enrolment) are a few kilobytes at most, so they get a much tighter bound.
+ * The bound is checked before anything is allocated.
+ */
+#define WEB_JSON_MAX_BODY_SIZE   (32*1024)
+
 typedef struct _web_upload_
 {
    uint8_t   Error;

@@ -350,6 +350,7 @@ char *WebSidParseCookie (char *pCookie)
 {
    char *pStart;
    char *pSessionID = NULL;
+   int   nAvail;
    
    if (pCookie != NULL)
    {
@@ -361,7 +362,17 @@ char *WebSidParseCookie (char *pCookie)
          pSessionID = xcalloc(XM_ID_WEB, 1, SID_LEN+1);         
          if (pSessionID != NULL)
          {
-            memcpy(pSessionID, pStart, SID_LEN);
+            /*
+             * Only copy as many characters as are really available.
+             * A shorter cookie value must not read over the end of
+             * the cookie string, see S-004 in security-review-findings.md.
+             */
+            nAvail = 0;
+            while ((nAvail < SID_LEN) && (pStart[nAvail] != 0))
+            {
+               nAvail++;
+            }
+            memcpy(pSessionID, pStart, (size_t)nAvail);
          }   
       }
    }      
@@ -475,7 +486,7 @@ int WebSidCheck (HTTPD_SESSION *hs, char *pSessionID, int nIsHttp)
       Hex[2] = 0;
       nIndex = atoi(Hex);
       
-      if (nIndex < SID_LIST_CNT)
+      if ((nIndex >= 0) && (nIndex < SID_LIST_CNT))  /* lower bound, S-027 */
       {
          pSIDEntry = &SIDList[nIndex];
          
@@ -538,7 +549,7 @@ int WebSidCheckAccessGranted (HTTPD_SESSION *hs, char *pSessionID, int nIsHttp)
       Hex[2] = 0;
       nIndex = atoi(Hex);
       
-      if (nIndex < SID_LIST_CNT)
+      if ((nIndex >= 0) && (nIndex < SID_LIST_CNT))  /* lower bound, S-027 */
       {
          pSIDEntry = &SIDList[nIndex];
          
@@ -679,7 +690,7 @@ void WebSidInvalidate (HTTPD_SESSION *hs)
       Hex[2] = 0;
       nIndex = atoi(Hex);
       
-      if (nIndex < SID_LIST_CNT)
+      if ((nIndex >= 0) && (nIndex < SID_LIST_CNT))  /* lower bound, S-027 */
       {
          pSIDEntry = &SIDList[nIndex];
          
@@ -707,7 +718,7 @@ uint32_t WebSidGetPermission (int nSIDEntry)
 {
    uint32_t dPermission = 0;
 
-   if (nSIDEntry < SID_LIST_CNT)
+   if ((nSIDEntry >= 0) && (nSIDEntry < SID_LIST_CNT))  /* lower bound, S-027 */
    {
       dPermission = SIDList[nSIDEntry].dPermission;
    }
@@ -728,7 +739,7 @@ char *WebSidGetUser (int nSIDEntry)
 {
    char *pUser = NULL;
 
-   if (nSIDEntry < SID_LIST_CNT)
+   if ((nSIDEntry >= 0) && (nSIDEntry < SID_LIST_CNT))  /* lower bound, S-027 */
    {
       if (SIDList[nSIDEntry].nUserIndex != -1)
       {
@@ -825,6 +836,22 @@ int WebSidLoginInitSet (HTTPD_SESSION *hs, char *pNewPass)
 /*************************************************************************/
 int WebSidLoginBlocked (void)
 {
+   /*
+    * Evaluate the timeout here too. Otherwise the block would only
+    * be lifted when the SSI variable sys_login_blocked_time is
+    * evaluated, which only happens when login.htm is served. A
+    * client which only posts to login.cgi would stay blocked
+    * forever, see S-042 in security-review-findings.md.
+    */
+   if (1 == nLoginBlocked)
+   {
+      if (OS_TEST_TIMEOUT(OS_TimeGetSeconds(), dLoginBlockedStartTime, _LOGIN_TIMEOUT_SEC))
+      {
+         nLoginBlocked  = 0;
+         nLoginErrorCnt = 0;
+      }
+   }
+
    return(nLoginBlocked);
 } /* WebSidLoginBlocked */
 
@@ -876,7 +903,11 @@ uint32_t WebSidLogoutTime (HTTPD_SESSION *hs)
    uint32_t     dSecTime;
    char          Hex[3];
    
-   if (hs != NULL)
+   /*
+    * The session id must be available, otherwise it must not be
+    * used, see S-011 in security-review-findings.md.
+    */
+   if ((hs != NULL) && (hs->s_req.req_sid != NULL))
    {
       req = &hs->s_req;
 
@@ -888,7 +919,7 @@ uint32_t WebSidLogoutTime (HTTPD_SESSION *hs)
       Hex[2] = 0;
       nIndex = atoi(Hex);
 
-      if (nIndex < SID_LIST_CNT)
+      if ((nIndex >= 0) && (nIndex < SID_LIST_CNT))  /* lower bound, S-027 */
       {
          pSIDEntry = &SIDList[nIndex];
          

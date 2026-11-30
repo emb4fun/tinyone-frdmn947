@@ -59,6 +59,14 @@
 
 #define IP_WEB_UPLOAD_MODE_SD_TEMP        1
 
+/*
+ * Number of PBKDF2-HMAC-SHA256 iterations for the password hash,
+ * see S-008 in security-review-findings.md. The value is a trade
+ * off between brute force protection and the login response time,
+ * it must be measured on the target.
+ */
+#define IP_WEB_USER_PBKDF2_ITER           4096
+
 /**************************************************************************
 *  Macro Definitions
 **************************************************************************/

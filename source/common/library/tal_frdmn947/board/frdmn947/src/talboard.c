@@ -499,6 +499,20 @@ void tal_BoardRTC2System (void)
 {
 } /* tal_BoardRTC2System */
 
+/*************************************************************************/
+/*  tal_BoardReset                                                       */
+/*                                                                       */
+/*  Board and hardware depending functionality to reset the board/cpu.   */
+/*                                                                       */
+/*  In    : none                                                         */
+/*  Out   : none                                                         */
+/*  Return: never                                                        */
+/*************************************************************************/
+void tal_BoardReset (void)
+{
+   tal_CPUReboot();
+} /* tal_BoardReset */
+
 #endif /* USE_BOARD_FRDMN947 */
 
 /*** EOF ***/

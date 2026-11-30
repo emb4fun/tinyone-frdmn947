@@ -225,6 +225,18 @@ extern HTTP_LOC_REDIRECTOR httpd_loc_redirector;
 extern int HttpRegisterRootPath(char *path);
 
 /*!
+ * \brief Register a host name which is allowed to be used for the
+ * TLS redirection on the plain HTTP port.
+ *
+ * Only registered names, and the own IP address, will be used for
+ * the "Location" header of the HTTPS redirection. Unknown host
+ * names are redirected to the own IP address as a secure fallback.
+ *
+ * \param host Host name to register, e.g. "tiny".
+ */
+extern void HttpRegisterRedirectHost(const char *host);
+
+/*!
  * \brief Parse HTTP header.
  *
  * \param hs Pointer to the session info structure.

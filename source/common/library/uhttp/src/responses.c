@@ -184,7 +184,8 @@ void HttpSendStreamHeaderTop(HTTP_STREAM *stream, int status)
     {
         /* Check if this is a SSL socket */
         struct lwip_sock *sock = lwip_socket_dbg_get_socket(stream->strm_csock);
-        if (sock->conn->ssl != NULL)
+        /* Check the accessor result before dereferencing it (S-037) */
+        if ((sock != NULL) && (sock->conn != NULL) && (sock->conn->ssl != NULL))
         {
             is_ssl = 1; 
         }

@@ -75,7 +75,7 @@ typedef struct _tal_misc_ring_
 /*
  * Ring buffer
  */
-void       tal_MISCRingSetup (TAL_MISC_RING *pRing, 
+TAL_RESULT tal_MISCRingSetup (TAL_MISC_RING *pRing,
                               uint8_t       *pBuffer, 
                               uint16_t       wElementSize,
                               uint16_t       wElementCount);

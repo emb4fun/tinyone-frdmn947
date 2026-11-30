@@ -2,32 +2,32 @@
 *  Copyright (c) 2020 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
-*  Redistribution and use in source and binary forms, with or without 
-*  modification, are permitted provided that the following conditions 
+*  Redistribution and use in source and binary forms, with or without
+*  modification, are permitted provided that the following conditions
 *  are met:
-*  
-*  1. Redistributions of source code must retain the above copyright 
+*
+*  1. Redistributions of source code must retain the above copyright
 *     notice, this list of conditions and the following disclaimer.
 *
 *  2. Redistributions in binary form must reproduce the above copyright
-*     notice, this list of conditions and the following disclaimer in the 
+*     notice, this list of conditions and the following disclaimer in the
 *     documentation and/or other materials provided with the distribution.
 *
-*  3. Neither the name of the author nor the names of its contributors may 
-*     be used to endorse or promote products derived from this software 
+*  3. Neither the name of the author nor the names of its contributors may
+*     be used to endorse or promote products derived from this software
 *     without specific prior written permission.
 *
-*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS 
-*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT 
-*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS 
-*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL 
-*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, 
-*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
-*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS 
-*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED 
-*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, 
-*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF 
-*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
+*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 *  SUCH DAMAGE.
 *
 ***************************************************************************
@@ -47,6 +47,7 @@
 #include "fsapi.h"
 #include "adler32.h"
 #include "base32.h"
+#include "terminal.h"
 
 #include "psa/crypto.h"
 
@@ -86,7 +87,7 @@ typedef struct _user_db_
    uint32_t dMagic;
    uint32_t dSizeVersion;
    user_t    User[USER_CNT];
-   uint32_t dCRC32;   
+   uint32_t dCRC32;
 } user_db_t;
 
 #define USER_ADMIN   0
@@ -128,7 +129,7 @@ static user_t *CheckDBUser (char *pUser)
    int     nIndex;
 
    if (pUser != NULL)
-   {      
+   {
       /* Check if the given user exist */
       for(nIndex = 0; nIndex < USER_CNT; nIndex++)
       {
@@ -140,7 +141,7 @@ static user_t *CheckDBUser (char *pUser)
          }
       }
    }
-   
+
    return(pDBUser);
 } /* CheckUser */
 
@@ -153,7 +154,7 @@ static user_t *CheckDBUser (char *pUser)
 /*  Out   : none                                                         */
 /*  Return: none                                                         */
 /*************************************************************************/
-static uint32_t CalcTOTPValue(uint8_t *pKey, size_t KeySize, uint32_t dUnixtime)
+static uint32_t CalcTOTPValue (uint8_t *pKey, size_t KeySize, uint32_t dUnixtime)
 {
    uint64_t Counter = (uint64_t)dUnixtime / 30;
    uint8_t  counter_bytes[8];
@@ -198,9 +199,9 @@ static uint32_t CalcTOTPValue(uint8_t *pKey, size_t KeySize, uint32_t dUnixtime)
    /* 4. Dynamic truncation (RFC 4226) */
    uint8_t  offset   = hash[19] & 0x0f;
    uint32_t bin_code = ((hash[offset]     & 0x7f) << 24) |
-                       ((hash[offset + 1] & 0xff) << 16) |
-                       ((hash[offset + 2] & 0xff) <<  8) |
-                        (hash[offset + 3] & 0xff);
+              ((hash[offset+1] & 0xff) << 16) |
+              ((hash[offset+2] & 0xff) <<  8) |
+               (hash[offset+3] & 0xff);
 
    return(bin_code % 1000000);
 } /* CalcTOTPValue */
@@ -217,7 +218,7 @@ static uint32_t CalcTOTPValue(uint8_t *pKey, size_t KeySize, uint32_t dUnixtime)
 static int CalcTOTPSecretBase32 (uint8_t *pKey, size_t KeySize, char *pBase32, size_t Base32Size)
 {
    int rc = -1;
-   
+
    /*
     * KeySize should be a multiple of 5
     * Base32Size will be (KeySize/5) * 8.
@@ -225,15 +226,15 @@ static int CalcTOTPSecretBase32 (uint8_t *pKey, size_t KeySize, char *pBase32, s
    if (0 == (KeySize % 5))
    {
      rc = base32_encode(pKey, (int)KeySize, (uint8_t*)pBase32, (int)Base32Size);
-   
+
      if (((rc / 8) * 5) != (int)KeySize)
      {
         rc = -1;
      }
-   }     
-   
+   }
+
    return(rc);
-} /* CalcTOTPSecretBase32 */  
+} /* CalcTOTPSecretBase32 */
 
 /*************************************************************************/
 /*  CheckPasswordRules                                                   */
@@ -248,11 +249,11 @@ static int CheckPasswordRules (char *pPass)
    uint8_t bFlags = 0;
 
    #define PASS_MASK_OK 0x1F
-   
+
    if (strlen(pPass) >= 8)
    {
       bFlags |= SIZE_OK;
-      
+
       while (*pPass != 0)
       {
          /* Check uppercase */
@@ -270,10 +271,10 @@ static int CheckPasswordRules (char *pPass)
          {
             bFlags |= NUMBER_OK;
          }
-         
+
          /* " !\"#$%&'()*+,-./:;<=>?@[\]^_`{|}~" */
          /* https://owasp.org/www-community/password-special-characters */
-         
+
          /* Check symbols " !"#$%&'()*+,-./" */
          else if ((*pPass >= 0x20) && (*pPass <= 0x2F))
          {
@@ -294,17 +295,17 @@ static int CheckPasswordRules (char *pPass)
          {
             bFlags |= SYMBOL_OK;
          }
-         
+
          pPass++;
       }
    }
-      
+
    /* Check password policy requirements */
    if (PASS_MASK_OK == bFlags)
    {
       rc = 0;
    }
-   
+
    return(rc);
 } /* CheckPasswordRules */
 
@@ -352,37 +353,59 @@ static void CreateTOTP (uint8_t *pTOTP)
 /*                                                                       */
 /*  In    : pSalt, pPass, PassLen, pHash                                 */
 /*  Out   : pHash                                                        */
-/*  Return: none                                                         */
+/*  Return: 0 = OK / -1 = ERROR                                          */
 /*************************************************************************/
-static void CreateHashBySalt (uint8_t *pSalt, char *pPass, size_t PassLen, uint8_t *pHash)
+static int CreateHashBySalt (uint8_t *pSalt, char *pPass, size_t PassLen, uint8_t *pHash)
 {
-   psa_status_t         status;
-   psa_hash_operation_t Hash    = PSA_HASH_OPERATION_INIT;
-   size_t               HashLen = 0;
+   psa_status_t                   status;
+   psa_key_derivation_operation_t Derive = PSA_KEY_DERIVATION_OPERATION_INIT;
 
-   status = psa_hash_setup(&Hash, PSA_ALG_SHA_256);
+   /*
+    * Create the password hash by PBKDF2-HMAC-SHA256 with a
+    * configurable number of iterations, see S-008 in
+    * security-review-findings.md.
+    * Note: The cost (iterations) must be provided first, this is
+    * required by the PBKDF2 state machine.
+    */
+   status = psa_key_derivation_setup(&Derive,
+                                     PSA_ALG_PBKDF2_HMAC(PSA_ALG_SHA_256));
    if (status == PSA_SUCCESS)
    {
-      status = psa_hash_update(&Hash, pSalt, SALT_SIZE);
+      status = psa_key_derivation_input_integer(&Derive,
+                                                PSA_KEY_DERIVATION_INPUT_COST,
+                                                IP_WEB_USER_PBKDF2_ITER);
    }
 
    if (status == PSA_SUCCESS)
    {
-      status = psa_hash_update(&Hash, (const uint8_t *)pPass, PassLen);
+      status = psa_key_derivation_input_bytes(&Derive,
+                                              PSA_KEY_DERIVATION_INPUT_SALT,
+                                              pSalt, SALT_SIZE);
    }
 
    if (status == PSA_SUCCESS)
    {
-      status = psa_hash_finish(&Hash, pHash, HASH_SIZE, &HashLen);
+      status = psa_key_derivation_input_bytes(&Derive,
+                                              PSA_KEY_DERIVATION_INPUT_PASSWORD,
+                                              (const uint8_t *)pPass, PassLen);
    }
+
+   if (status == PSA_SUCCESS)
+   {
+      status = psa_key_derivation_output_bytes(&Derive, pHash, HASH_SIZE);
+   }
+
+   /* In the finished or error state, abort is always safe */
+   psa_key_derivation_abort(&Derive);
 
    if (status != PSA_SUCCESS)
    {
       /* Error, clear the hash for an invalid hash result */
-      (void)psa_hash_abort(&Hash);
       memset(pHash, 0x00, HASH_SIZE);
+      term_printf("PBKDF2 error: %d\r\n", (int)status);
    }
 
+   return((status == PSA_SUCCESS) ? 0 : -1);
 } /* CreateHashBySalt */
 
 /*************************************************************************/
@@ -397,9 +420,9 @@ static void CreateHashBySalt (uint8_t *pSalt, char *pPass, size_t PassLen, uint8
 static int CreateResetCodeByRequest (char *pRequest, size_t RequestSize, char *pResetCode, size_t ResetSize, uint8_t *pResetNonce)
 {
    int rc = -1;
-   
-   /* 
-    * Do some magic with the nonce to create the reset code. 
+
+   /*
+    * Do some magic with the nonce to create the reset code.
     *
     * The format of the request code will look like:   XXXX-XXXX-XXXX-XXXX
     * And the format of the reset code will lokk like: XXXXXXXX
@@ -413,9 +436,9 @@ static int CreateResetCodeByRequest (char *pRequest, size_t RequestSize, char *p
       if (pResetNonce != NULL)
       {
          rc = 0;
-      
+
          /*
-          * The magic code is your secret. Here I am just 
+          * The magic code is your secret. Here I am just
           * using the pResetNonce in reverse order as an example.
           * Normally, the request code should be used to generate the
           * reset code. Maybe with the help of a hash?
@@ -423,9 +446,9 @@ static int CreateResetCodeByRequest (char *pRequest, size_t RequestSize, char *p
          snprintf(pResetCode, ResetSize, "%02X%02X%02X%02X%02X%02X%02X%02X",
                   pResetNonce[7], pResetNonce[6], pResetNonce[5], pResetNonce[4],
                   pResetNonce[3], pResetNonce[2], pResetNonce[1], pResetNonce[0]);
-      }                  
+      }
    }
-   
+
    return(rc);
 } /* CreateResetCodeByRequest */
 
@@ -440,7 +463,7 @@ static int UserDBWrite (void)
 {
    int rc = -1;
    int fd;
-   
+
    UserDB.dCRC32 = adler32(ADLER_START_VALUE, (uint8_t*)&UserDB, sizeof(UserDB) - sizeof(uint32_t));
 
    fd = _open("SD0:/etc/user.bin", _O_BINARY | _O_WRONLY | _O_CREATE_ALWAYS);
@@ -448,14 +471,14 @@ static int UserDBWrite (void)
    {
       rc = _write(fd, &UserDB, sizeof(UserDB));
       _close(fd);
-   
+
       /* Check write */
       if (rc == (int)sizeof(UserDB))
       {
          rc = 0;
       }
    }
-   
+
    return(rc);
 } /* UserDBWrite */
 
@@ -471,13 +494,13 @@ static int UserDBRead (void)
    int       rc = -1;
    int       fd;
    uint32_t dCRC32;
-   
+
    fd = _open("SD0:/etc/user.bin", _O_BINARY | _O_RDONLY);
    if (fd != -1)
    {
       rc = _read(fd, &UserDB, sizeof(UserDB));
       _close(fd);
-   
+
       /* Check read */
       if (rc == (int)sizeof(UserDB))
       {
@@ -493,7 +516,7 @@ static int UserDBRead (void)
          rc = -1;
       }
    }
-   
+
    return(rc);
 } /* UserDBRead */
 
@@ -514,16 +537,16 @@ void WebUserInit (void)
 {
    int rc;
 
-   /* Read UserDB */   
+   /* Read UserDB */
    rc = UserDBRead();
    if (-1 == rc)
    {
       nMustInitDB = 1;
-   
+
       /* Init UserDB list */
       memset(&UserDB, 0x00, sizeof(UserDB));
-   
-      UserDB.dMagic       = USER_MAGIC;  
+
+      UserDB.dMagic       = USER_MAGIC;
       UserDB.dSizeVersion = USER_SIZEVER;
 
       /*
@@ -535,7 +558,7 @@ void WebUserInit (void)
       UserDB.User[USER_ADMIN].Mode = USER_MODE_NORMAL;
       UserDB.User[USER_ADMIN].dPermission = 0xFFFFFFFF;
 
-#if 0      
+#if 0
       /*
        * Setup guest
        */
@@ -555,7 +578,7 @@ void WebUserInit (void)
       CreateHashBySalt(UserDB.User[2].Salt, "user1", 5, UserDB.User[2].PassHash);
       UserDB.User[2].Mode = USER_MODE_NORMAL;
       UserDB.User[2].dPermission = 0x00000001;
-   
+
       /*
        * Setup user2
        */
@@ -565,14 +588,14 @@ void WebUserInit (void)
       CreateHashBySalt(UserDB.User[3].Salt, "user2", 5, UserDB.User[3].PassHash);
       UserDB.User[3].Mode = USER_MODE_NORMAL;
       UserDB.User[3].dPermission = 0x00000002;
-#endif  
-    
+#endif
+
    }
    else
    {
       nMustInitDB = 0;
    }
-   
+
 } /* WebUserInit */
 
 /*************************************************************************/
@@ -603,15 +626,22 @@ void WebUserFirstUserSet (char *pPassword)
    /* Check parameters */
    if ((pPassword != NULL) && (1 == nMustInitDB))
    {
-      nMustInitDB = 0;
-      CreateHashBySalt(UserDB.User[USER_ADMIN].Salt, 
-                       pPassword, strlen(pPassword),
-                       UserDB.User[USER_ADMIN].PassHash);
-      
-      /* Update UserDB */
-      UserDBWrite();
-   }      
-   
+      /*
+         * The hash must be created before the first user init will be
+         * finished. On an error the first user init must stay active,
+         * and nothing will be stored.
+         */
+      if (0 == CreateHashBySalt(UserDB.User[USER_ADMIN].Salt,
+         pPassword, strlen(pPassword),
+         UserDB.User[USER_ADMIN].PassHash))
+      {
+         nMustInitDB = 0;
+
+         /* Update UserDB */
+         UserDBWrite();
+      }
+   }
+
 } /* WebUserFirstUserSet */
 
 /*************************************************************************/
@@ -631,9 +661,9 @@ int WebUserCheckUserPassword (char *pUser, char *pPassword, uint32_t *pPermissio
 
    /* Check parameters */
    if ( (pUser != NULL) && (pPassword != NULL) && (pPermission != NULL) )
-   {   
+   {
       *pPermission = 0;
-      
+
       /* Check for valid user/password combination */
       for(nIndex = 0; nIndex < USER_CNT; nIndex++)
       {
@@ -644,9 +674,14 @@ int WebUserCheckUserPassword (char *pUser, char *pPassword, uint32_t *pPermissio
             if (0 == (USER_MODE_TOTP & UserDB.User[nIndex].Mode))
             {
                /* Create hash from password */
-               CreateHashBySalt(UserDB.User[nIndex].Salt, pPassword, strlen(pPassword), Hash);
-      
-               /* Check "password" */   
+               if (0 != CreateHashBySalt(UserDB.User[nIndex].Salt, pPassword, strlen(pPassword), Hash))
+               {
+                  /* Hash error, the login must fail */
+                  nValid = -1;
+                  break;
+               }
+
+               /* Check "password" */
                if (0 == memcmp(UserDB.User[nIndex].PassHash, Hash, HASH_SIZE))
                {
                   nValid       = nIndex;
@@ -666,9 +701,9 @@ int WebUserCheckUserPassword (char *pUser, char *pPassword, uint32_t *pPermissio
             break;
          } /* end if (0 == strcasecmp(UserDB.User[nIndex].User, pUser)) */
       } /* end for(nIndex = 0; nIndex < USER_CNT; nIndex++) */
-   } /* end if ( (pUser != NULL) && (pPassword != NULL) && (pPermission != NULL) ) */      
-   
-   return(nValid);   
+   } /* end if ( (pUser != NULL) && (pPassword != NULL) && (pPermission != NULL) ) */
+
+   return(nValid);
 } /* WebUserCheckUserPassword */
 
 /*************************************************************************/
@@ -689,9 +724,9 @@ int WebUserCheckUserPasswordTOTP (char *pUser, char *pPassword, uint32_t *pPermi
 
    /* Check parameters */
    if ( (pUser != NULL) && (pPassword != NULL) && (pPermission != NULL) )
-   {   
+   {
       *pPermission = 0;
-      
+
       /* Check for valid user/password combination */
       for(nIndex = 0; nIndex < USER_CNT; nIndex++)
       {
@@ -702,14 +737,19 @@ int WebUserCheckUserPasswordTOTP (char *pUser, char *pPassword, uint32_t *pPermi
             if (USER_MODE_TOTP & UserDB.User[nIndex].Mode)
             {
                /* Create hash from password */
-               CreateHashBySalt(UserDB.User[nIndex].Salt, pPassword, strlen(pPassword), Hash);
+               if (0 != CreateHashBySalt(UserDB.User[nIndex].Salt, pPassword, strlen(pPassword), Hash))
+               {
+                  /* Hash error, the login must fail */
+                  nValid = -1;
+                  break;
+               }
 
-               /* Check user/password */      
+               /* Check user/password */
                if (0 == memcmp(UserDB.User[nIndex].PassHash, Hash, HASH_SIZE))
                {
                   /* User and password are valid, check TOTP now */
-               
-                  /* Check actual time */               
+
+                  /* Check actual time */
                   dValue = CalcTOTPValue(UserDB.User[nIndex].TOTP, TOTP_SIZE, OS_UnixtimeGet());
                   if (dValue == dCode)
                   {
@@ -744,8 +784,8 @@ int WebUserCheckUserPasswordTOTP (char *pUser, char *pPassword, uint32_t *pPermi
          } /* end if (0 == strcasecmp(UserDB.User[nIndex].User, pUser)) */
       } /* end for(nIndex = 0; nIndex < USER_CNT; nIndex++) */
    } /* end if ( (pUser != NULL) && (pPassword != NULL) && (pPermission != NULL) ) */
-   
-   return(nValid);   
+
+   return(nValid);
 } /* WebUserCheckUserPasswordTOTP */
 
 /*************************************************************************/
@@ -765,7 +805,7 @@ char *WebUserGetUser (uint8_t bIndex)
    if (bIndex < USER_CNT)
    {
       pUser = xstrdup(XM_ID_WEB, UserDB.User[bIndex].User);
-   } 
+   }
 
    return(pUser);
 } /* WebUserGetUser */
@@ -795,8 +835,13 @@ int WebUserSetNewPass (char *pUser, char *pPassUser, char *pPassNew)
          if (0 == strcmp(UserDB.User[nIndex].User, pUser))
          {
             /* Create hash from password */
-            CreateHashBySalt(UserDB.User[nIndex].Salt, pPassUser, strlen(pPassUser), Hash);
-      
+            if (0 != CreateHashBySalt(UserDB.User[nIndex].Salt, pPassUser, strlen(pPassUser), Hash))
+            {
+               /* Hash error, the old password can not be verified */
+               nValid = -1;
+               break;
+            }
+
             if (0 == memcmp(UserDB.User[nIndex].PassHash, Hash, HASH_SIZE))
             {
                /* Check password rules */
@@ -805,15 +850,20 @@ int WebUserSetNewPass (char *pUser, char *pPassUser, char *pPassNew)
                   nValid = -2;
                   break;
                }
-            
+
                nValid = nIndex;
-               
+
                /* Password is valid, create the new one */
                CreateReset(UserDB.User[nIndex].ResetNonce);
                CreateSalt(UserDB.User[nIndex].Salt);
                CreateTOTP(UserDB.User[nIndex].TOTP);
-               CreateHashBySalt(UserDB.User[nIndex].Salt, pPassNew, strlen(pPassNew), UserDB.User[nIndex].PassHash);
-               
+               if (0 != CreateHashBySalt(UserDB.User[nIndex].Salt, pPassNew, strlen(pPassNew), UserDB.User[nIndex].PassHash))
+               {
+                  /* Hash error, the new password must not be stored */
+                  nValid = -1;
+                  break;
+               }
+
                /* Update UserDB */
                UserDBWrite();
                break;
@@ -826,12 +876,12 @@ int WebUserSetNewPass (char *pUser, char *pPassUser, char *pPassNew)
          }
       }
    }
-   
+
    /*
     * -1 = Incorrect Old Password entered
     * -2 = The password does not meet the password policy requirements
     */
-   
+
    return(nValid);
 } /* WebUserSetNewPass */
 
@@ -851,7 +901,7 @@ int WebUserIsValid (char *pUser, uint8_t *pMode)
 
    /* Check parameters */
    if (pUser != NULL)
-   {      
+   {
       /* Check if the given user exist */
       pDBUser = CheckDBUser(pUser);
       if (pDBUser != NULL)
@@ -863,7 +913,7 @@ int WebUserIsValid (char *pUser, uint8_t *pMode)
          }
       }
    }
-   
+
    return(rc);
 } /* WebUserIsValid */
 
@@ -880,10 +930,10 @@ int WebUserGetResetRequestCode (char *pUser, char *pBuffer, size_t Size)
 {
    int      rc = -1;
    user_t *pDBUser = NULL;
-   
+
    /*
     * The format of the request code will look like: XXXX-XXXX-XXXX-XXXX
-    */  
+    */
 
    /* Check parameters */
    if ((pUser != NULL) && (pBuffer != NULL) && (Size >= 20))
@@ -893,7 +943,7 @@ int WebUserGetResetRequestCode (char *pUser, char *pBuffer, size_t Size)
       if (pDBUser != NULL)
       {
          rc = 0;  /* No error, user exist */
-         
+
          /* Use the ResetNonce of the user to create the reset request code */
          snprintf(pBuffer, Size, "%02X%02X-%02X%02X-%02X%02X-%02X%02X",
                   pDBUser->ResetNonce[0], pDBUser->ResetNonce[1],
@@ -902,7 +952,7 @@ int WebUserGetResetRequestCode (char *pUser, char *pBuffer, size_t Size)
                   pDBUser->ResetNonce[6], pDBUser->ResetNonce[7]);
       }
    }
-   
+
    return(rc);
 } /* WebUserGetResetRequestCode */
 
@@ -921,21 +971,21 @@ int WebUserGetResetRequestCode (char *pUser, char *pBuffer, size_t Size)
 int WebUserGetResetCode (char *pRequestCode, size_t RequestSize, char *pReset, size_t ResetSize)
 {
    int rc = -1;
-   
+
    /*
     * The format of the request code will look like:   XXXX-XXXX-XXXX-XXXX
     * And the format of the reset code will lokk like: XXXXXXXX
     *
     * Input:  Request code
     * Output: Reset code
-    */  
-   
-   if( (pRequestCode != NULL) && (RequestSize !=  0) && 
+    */
+
+   if( (pRequestCode != NULL) && (RequestSize !=  0) &&
        (pReset       != NULL) && (ResetSize   >= 17) )
    {
       rc = CreateResetCodeByRequest(pRequestCode, RequestSize, pReset, ResetSize, NULL);
-   }       
-   
+   }
+
    return(rc);
 } /* WebUserGetResetCode */
 
@@ -976,10 +1026,10 @@ int WebUserPasswordReset (char *pUser, char *pPassNew, char *pResetCode)
                         pDBUser->ResetNonce[2], pDBUser->ResetNonce[3],
                         pDBUser->ResetNonce[4], pDBUser->ResetNonce[5],
                         pDBUser->ResetNonce[6], pDBUser->ResetNonce[7]);
-                  
+
                /* Create the reset code for the user */
-               CreateResetCodeByRequest(UserResetCode, strlen(UserResetCode), 
-                                        UserResetCode, strlen(UserResetCode), 
+               CreateResetCodeByRequest(UserResetCode, strlen(UserResetCode),
+                                        UserResetCode, strlen(UserResetCode),
                                         pDBUser->ResetNonce);
 
                /* Now we can compare the expected user reset code with the given reset code */
@@ -991,19 +1041,25 @@ int WebUserPasswordReset (char *pUser, char *pPassNew, char *pResetCode)
                   /* Reset code is valid, use the new password */
                   CreateReset(pDBUser->ResetNonce);
                   CreateSalt(pDBUser->Salt);
-                  CreateHashBySalt(pDBUser->Salt, pPassNew, strlen(pPassNew), pDBUser->PassHash);
-               
-                  memset(pDBUser->TOTP, 0x00, TOTP_SIZE);
-                  pDBUser->Mode = USER_MODE_NORMAL;
-            
-                  /* Update UserDB */
-                  UserDBWrite();
+                  if (0 == CreateHashBySalt(pDBUser->Salt, pPassNew, strlen(pPassNew), pDBUser->PassHash))
+                  {
+                     memset(pDBUser->TOTP, 0x00, TOTP_SIZE);
+                     pDBUser->Mode = USER_MODE_NORMAL;
+
+                     /* Update UserDB */
+                     UserDBWrite();
+                  }
+                  else
+                  {
+                     /* Hash error, the new password must not be stored */
+                     rc = -4;
+                  }
                }
                else
                {
                   rc = -3; /* Error, wrong reset code */
                }
-            }                  
+            }
          } /* end if (pDBUser != NULL) */
       }
       else
@@ -1011,7 +1067,7 @@ int WebUserPasswordReset (char *pUser, char *pPassNew, char *pResetCode)
          rc = -3; /* Error, wrong reset code */
       } /* end if (16 == strlen(pResetCode)) */
    } /* end if ((pUser != NULL) && (pResetCode != NULL)) */
-   
+
    return(rc);
 } /* WebUserPasswordReset */
 
@@ -1031,7 +1087,7 @@ int WebUserIsTOTP (char *pUser)
 
    /* Check parameters */
    if (pUser != NULL)
-   {      
+   {
       /* Check if the given user exist */
       pDBUser = CheckDBUser(pUser);
       if (pDBUser != NULL)
@@ -1042,7 +1098,7 @@ int WebUserIsTOTP (char *pUser)
          }
       }
    }
-   
+
    return(nEnabled);
 } /* WebUserIsTOTP */
 
@@ -1062,7 +1118,7 @@ int WebUserGetTOTPSecretBase32 (char *pUser, char *pBase32, size_t Base32Size)
 
    /* Check parameters */
    if ((pUser != NULL) && (pBase32 != NULL) && (Base32Size >= 17))
-   {      
+   {
       /* Check if the given user exist */
       pDBUser = CheckDBUser(pUser);
       if (pDBUser != NULL)
@@ -1072,7 +1128,7 @@ int WebUserGetTOTPSecretBase32 (char *pUser, char *pBase32, size_t Base32Size)
          {
             /* Not enabled, create TOTP secret */
             CreateTOTP(pDBUser->TOTP);
-            CalcTOTPSecretBase32(pDBUser->TOTP, TOTP_SIZE, pBase32, Base32Size);  
+            CalcTOTPSecretBase32(pDBUser->TOTP, TOTP_SIZE, pBase32, Base32Size);
          }
          else
          {
@@ -1102,7 +1158,7 @@ int WebUserTOTPEnable (char *pUser, uint32_t dValueIn)
 
    /* Check parameters */
    if (pUser != NULL)
-   {      
+   {
       /* Check if the given user exist */
       pDBUser = CheckDBUser(pUser);
       if (pDBUser != NULL)
@@ -1111,13 +1167,13 @@ int WebUserTOTPEnable (char *pUser, uint32_t dValueIn)
          if (0 == (pDBUser->Mode & USER_MODE_TOTP))
          {
             uint32_t dUnixtime = OS_UnixtimeGet();
-            
+
             dValue = CalcTOTPValue(pDBUser->TOTP, TOTP_SIZE, dUnixtime);
             if (dValue == dValueIn)
             {
                /* Enable, code is valid */
                rc = 0;
-               
+
                /* Update user info and DB */
                pDBUser->Mode = USER_MODE_TOTP;
                UserDBWrite();
@@ -1151,7 +1207,7 @@ int WebUserTOTPDisable (char *pUser, char *pPassword)
 
    /* Check parameters */
    if ((pUser != NULL) && (pPassword != NULL))
-   {      
+   {
       /* Check if the given user exist */
       pDBUser = CheckDBUser(pUser);
       if (pDBUser != NULL)
@@ -1162,12 +1218,12 @@ int WebUserTOTPDisable (char *pUser, char *pPassword)
             /* Create hash from password */
             CreateHashBySalt(pDBUser->Salt, pPassword, strlen(pPassword), Hash);
 
-            /* Check "password" */   
+            /* Check "password" */
             if (0 == memcmp(pDBUser->PassHash, Hash, HASH_SIZE))
             {
                /* Disable, password is valid */
                rc = 0;
-               
+
                /* Update user info and DB */
                memset(pDBUser->TOTP, 0x00, TOTP_SIZE);
                pDBUser->Mode &= ~USER_MODE_TOTP;
@@ -1202,7 +1258,7 @@ int WebUserCheckTOTP (char *pUser, uint32_t dValueIn)
 
    /* Check parameters */
    if (pUser != NULL)
-   {      
+   {
       /* Check if the given user exist */
       pDBUser = CheckDBUser(pUser);
       if (pDBUser != NULL)

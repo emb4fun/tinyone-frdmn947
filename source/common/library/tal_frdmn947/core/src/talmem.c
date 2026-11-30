@@ -126,6 +126,15 @@ static void *MEMMalloc (tal_mem_id ID, uint32_t dSize)
    mem_hdr_t *pMem = NULL;
    mem_hdr_t *pTmp;
 
+   /*
+    * Reject a size which would overflow the 16 byte alignment or
+    * the header addition, see S-045 in security-review-findings.md.
+    */
+   if (dSize > (UINT32_MAX - MEM_ALIGN - sizeof(mem_hdr_t)))
+   {
+      return(NULL);
+   }
+
    TAL_CPU_DISABLE_ALL_INTS();
    
    if (pFreelist != NULL)
@@ -379,6 +388,32 @@ MEMFreeEnd:
    TAL_CPU_ENABLE_ALL_INTS();
 
 } /* MEMFree */
+
+/*************************************************************************/
+/*  MEMGetUsedSize                                                        */
+/*                                                                       */
+/*  Return the usable size of an allocated block. Returns 0 if p is      */
+/*  not a valid in-use block, see S-043/S-045.                           */
+/*                                                                       */
+/*  In    : p                                                            */
+/*  Out   : none                                                         */
+/*  Return: usable size in bytes / 0 = not a valid block                 */
+/*************************************************************************/
+static size_t MEMGetUsedSize (void *p)
+{
+   mem_hdr_t *pOld = (mem_hdr_t*)((uint32_t)p - sizeof(mem_hdr_t));
+   size_t    UsedSize = 0;
+
+   if (OBJ_IN_USE == pOld->dObject)
+   {
+      if (pOld->dSize > sizeof(mem_hdr_t))
+      {
+         UsedSize = (size_t)(pOld->dSize - sizeof(mem_hdr_t));
+      }
+   }
+
+   return(UsedSize);
+} /* MEMGetUsedSize */
 
 /*************************************************************************/
 /*  MEMAdd                                                               */
@@ -671,7 +706,16 @@ void tal_MEMClrUsedRawMemoryMax (tal_mem_id ID)
 void *calloc (size_t nobj, size_t size)
 {
    void     *p = NULL;
-   uint32_t dSize = nobj * size;
+   uint32_t dSize = 0;
+
+   /*
+    * Reject a multiplication which would overflow,
+    * see S-045 in security-review-findings.md.
+    */
+   if ((nobj != 0) && (size != 0) && (nobj <= (SIZE_MAX / size)))
+   {
+      dSize = (uint32_t)(nobj * size);
+   }
 
    if (dSize != 0)
    {
@@ -723,6 +767,7 @@ void *malloc (size_t size)
 void *realloc (void *p, size_t size)
 {
    void *new = NULL;
+   size_t   OldSize;
    
    if (size != 0)
    {
@@ -733,9 +778,18 @@ void *realloc (void *p, size_t size)
       {
          if (p != NULL)
          {
-            memcpy(new, p, size);
+            /*
+             * Copy only as much data as the old block owns, not the
+             * full new size, see S-043 in security-review-findings.md.
+             */
+            OldSize = MEMGetUsedSize(p);
+            if (size < OldSize)
+            {
+               OldSize = size;
+            }
+            memcpy(new, p, OldSize);
             MEMFree(p);
-         }   
+         }
       }
 
       OS_SemaSignal(&Sema);
@@ -779,7 +833,16 @@ void free (void *p)
 void *xcalloc (tal_mem_id ID, size_t nobj, size_t size)
 {
    void     *p = NULL;
-   uint32_t dSize = nobj * size;
+   uint32_t dSize = 0;
+
+   /*
+    * Reject a multiplication which would overflow,
+    * see S-045 in security-review-findings.md.
+    */
+   if ((nobj != 0) && (size != 0) && (nobj <= (SIZE_MAX / size)))
+   {
+      dSize = (uint32_t)(nobj * size);
+   }
 
    if ((ID < XM_ID_MAX) && (MemList[ID].dSize != 0) && (dSize != 0))
    {
@@ -831,6 +894,7 @@ void *xmalloc (tal_mem_id ID, size_t size)
 void *xrealloc (tal_mem_id ID, void *p, size_t size)
 {
    void *new = NULL;
+   size_t   OldSize;
 
    if ((ID < XM_ID_MAX) && (MemList[ID].dSize != 0) && (size != 0))
    {
@@ -841,9 +905,18 @@ void *xrealloc (tal_mem_id ID, void *p, size_t size)
       {
          if (p != NULL)
          {
-            memcpy(new, p, size);
+            /*
+             * Copy only as much data as the old block owns, not the
+             * full new size, see S-043 in security-review-findings.md.
+             */
+            OldSize = MEMGetUsedSize(p);
+            if (size < OldSize)
+            {
+               OldSize = size;
+            }
+            memcpy(new, p, OldSize);
             MEMFree(p);
-         }   
+         }
       }
 
       OS_SemaSignal(&Sema);

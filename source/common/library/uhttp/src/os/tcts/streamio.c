@@ -88,8 +88,15 @@ static int _recv (int s, void *mem, size_t len, int flags)
    struct lwip_sock  *sock;
    void              *ssl;
    
-   sock = lwip_socket_dbg_get_socket(s); 
-   if (NULL == sock->conn->ssl)
+   sock = lwip_socket_dbg_get_socket(s);
+   if ((NULL == sock) || (NULL == sock->conn))
+   {
+      /*
+       * Invalid or already closed descriptor, fail cleanly instead
+       * of dereferencing the result of the debug accessor (S-037).
+       */
+   }
+   else if (NULL == sock->conn->ssl)
    {
       got = recv(s, mem, len, flags);
    }
@@ -98,9 +105,9 @@ static int _recv (int s, void *mem, size_t len, int flags)
       ssl = sock->conn->ssl;
       if (ssl_read != NULL)
       {
-         got  = ssl_read(ssl, mem, len);      
-      }   
-   } 
+         got  = ssl_read(ssl, mem, len);
+      }
+   }
    
    return(got);
 } /* _recv */
@@ -111,10 +118,17 @@ static int _send (int s, const void *dataptr, size_t size)
    struct lwip_sock  *sock;
    void              *ssl;
    
-   sock = lwip_socket_dbg_get_socket(s); 
-   if (NULL == sock->conn->ssl)
+   sock = lwip_socket_dbg_get_socket(s);
+   if ((NULL == sock) || (NULL == sock->conn))
    {
-      rc = send(s, dataptr, size, 0);  
+      /*
+       * Invalid or already closed descriptor, fail cleanly instead
+       * of dereferencing the result of the debug accessor (S-037).
+       */
+   }
+   else if (NULL == sock->conn->ssl)
+   {
+      rc = send(s, dataptr, size, 0);
    }
    else
    {
@@ -172,22 +186,66 @@ int StreamInitSsl (ssl_write_t *func_write, ssl_read_t *func_read)
     return 0;
 } /* StreamInitSsl */
 
-int StreamUpdateBufferJson (HTTP_STREAM *sp, int siz, char *data)
+int StreamUpdateBufferJson (HTTP_STREAM *sp, int siz, char *data, int cap)
 {
    int  rc = -1;
    int  got;
    int  strm_siz;
+   int  todo;
+
+   /*
+    * S-036: the copy below used to take strm_siz, which is whatever the last
+    * _recv() left in strm_ibuf (up to 1460 bytes), and memcpy that whole
+    * remainder into data regardless of how much the caller asked for. A client
+    * that sent its headers and body in one segment left the body prefix
+    * buffered, so a small Content-Length with extra bytes behind it wrote
+    * attacker controlled data past the end of the destination. The mismatch
+    * was only reported afterwards via the return value, which the caller
+    * cannot undo.
+    *
+    * cap is the size of the buffer the caller owns; siz is what it wants.
+    * Neither may be exceeded, and a destination smaller than the request is
+    * rejected up front rather than partially filled.
+    */
+   if ((NULL == sp) || (NULL == data) || (siz < 0) || (cap < siz))
+   {
+      return(-1);
+   }
+
+   if (0 == siz)
+   {
+      /* Nothing requested, nothing to do. */
+      return(0);
+   }
    
    while (siz > 0)
    {
       /* Get size from the current stream buffer. */
       strm_siz = sp->strm_ilen - sp->strm_ipos;
-      if (strm_siz != 0)
+      if (strm_siz > 0)
       {
+         /* Clamp: never more than requested, never more than owned. */
+         todo = strm_siz;
+         if (todo > siz)
+         {
+            todo = siz;
+         }
+         if (todo > cap)
+         {
+            todo = cap;
+         }
+         if (todo <= 0)
+         {
+            /* Destination is full but more was requested. */
+            return(-1);
+         }
+         
          /* Read data from the actual buffer */
-         memcpy(data, &sp->strm_ibuf[sp->strm_ipos], strm_siz);
-         siz  -= strm_siz;
-         data += strm_siz;
+         memcpy(data, &sp->strm_ibuf[sp->strm_ipos], todo);
+         sp->strm_ipos += todo;
+         siz  -= todo;
+         data += todo;
+         cap  -= todo;
          
          if (siz > 0)
          {
@@ -453,6 +511,22 @@ int s_printf (HTTP_STREAM *sp, const char *fmt, ...)
       rc = vsnprintf(buf, 1023, fmt, ap);
       va_end(ap);
       
+      /*
+       * Check the result of vsnprintf. In case of an error, or if the
+       * output was truncated, the return value must be limited to the
+       * size of the buffer. Otherwise _out would read over the end of
+       * the buffer and send heap data to the client,
+       * see S-003 in security-review-findings.md.
+       */
+      if (rc < 0)
+      {
+         rc = 0;
+      }
+      if (rc > 1022)
+      {
+         rc = 1022;
+      }
+
       rc = _out(sp, buf, rc);
       
       xfree(buf);

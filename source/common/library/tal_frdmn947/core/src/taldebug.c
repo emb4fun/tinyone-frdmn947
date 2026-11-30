@@ -42,6 +42,7 @@
 #include <stdarg.h>
 #include "talos.h"
 #include "taldebug.h"
+#include "talboard.h"
 #include "terminal.h"
 
 /*=======================================================================*/
@@ -112,19 +113,28 @@ static void DebugInit (void)
 #if !defined(TAL_NO_ASSERT)
 void TAL_FATAL (const char *func, const char *file, int line, const char *expected)
 {
-   if (expected != NULL)
-   {
-      term_printf("%s:%d: Assert: Expected %s in %s\n", file, line, expected, func);
-   }
-   else
-   {
-      term_printf("%s:%d: Failed: in %s\n", file, line, func);
-   }  
+   /*
+    * No output in either build (S-056, same owner decision as S-052):
+    * an assertion typically fires on corrupted state, a term_printf
+    * could hang in the UART before the halt or the reset fires and
+    * would show a misleading failure position. The debug build halts
+    * for the debugger - func, file, line and expected are visible in
+    * the call frame. The release build resets immediately, so no
+    * build path is disclosed on the console.
+    */
+   (void)func;
+   (void)file;
+   (void)line;
+   (void)expected;
    
+#if defined(__DEBUG__)   
    while (1)
    {
       __asm__ ("nop");
    }
+#else
+   tal_BoardReset();
+#endif   
    
 } /* TAL_FATAL */
 #endif /* !defined(TAL_NO_ASSERT) */
@@ -148,8 +158,15 @@ void tal_Debug (uint32_t dMask, const char *fmt, ...)
    /* Check if we must init the debug system */   
    if (0 == bDebugInitDone)
    {
-      bDebugInitDone = 1;
+      /*
+       * Create the semaphore first, then set the flag (S-056):
+       * OS_SemaCreate() only initializes the structure, a repeated
+       * call writes the same values and is harmless. The previous
+       * order (flag first) allowed a caller which saw the flag
+       * already set to lock a semaphore which did not exist yet.
+       */
       DebugInit();
+      bDebugInitDone = 1;
    }
    
    /* Check if the mask is enabled */
@@ -162,6 +179,12 @@ void tal_Debug (uint32_t dMask, const char *fmt, ...)
       
       n = snprintf(DebugBuffer, sizeof(DebugBuffer), "%ld.%03ld ",
                    Time/1000, Time%1000);
+      if ((n < 0) || (n >= (int)sizeof(DebugBuffer)))
+      {
+         /* snprintf failed or reported truncation: restart at the
+          * beginning instead of indexing past the buffer (S-056) */
+         n = 0;
+      }
 
       va_start(ap, fmt);
       vsnprintf(&DebugBuffer[n], sizeof(DebugBuffer)-n, fmt, ap); /*lint !e737*/ 

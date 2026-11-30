@@ -6,3 +6,22 @@
 #
 # Some more specific rules
 #
+
+# Private review archive, not published to GitHub
+wbt-archive/
+
+# Build outputs (SEGGER Embedded Studio)
+source/prj/Flash Debug/
+source/prj/Flash Release/
+
+# Object, dependency and image files outside the build directories
+**/*.o
+**/*.d
+**/*.elf
+**/*.lst
+**/*.lss
+
+# Operating system cruft
+Thumbs.db
+Desktop.ini
+.DS_Store

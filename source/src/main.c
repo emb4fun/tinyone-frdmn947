@@ -153,7 +153,7 @@ static void TimeInit (void)
 /*************************************************************************/
 /*  SecFunction                                                          */
 /*                                                                       */
-/*  This function wil be called each second.                             */
+/*  This function will be called each second.                            */
 /*                                                                       */
 /*  In    : none                                                         */
 /*  Out   : none                                                         */
@@ -264,6 +264,13 @@ static void EthernetInit (void)
    strcat(MDNSName2, Name2);
    MDNSConfig.Hostname2 = MDNSName2;
 
+   /*
+    * Register the host names which are allowed to be used for the
+    * TLS redirection on port 80, see S-006 in security-review-findings.md.
+    */
+   HttpRegisterRedirectHost(MDNSConfig.Hostname);
+   HttpRegisterRedirectHost(MDNSConfig.Hostname2);
+                
    /* Start the IP stack */
    IP_IF_Start(0);
 

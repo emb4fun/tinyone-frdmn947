@@ -139,8 +139,16 @@ extern int StreamReadUntilString(HTTP_STREAM *sp, const char *delim, char *buf, 
 
 /*
  * Update stream buffer if needed, special function for IP_JSON_ParseHS.
+ *
+ * Reads exactly \a siz bytes into \a data.
+ *
+ * \a cap is the size of the buffer that \a data points to. The function never
+ * writes more than \a cap bytes and fails if \a cap is smaller than \a siz,
+ * so the caller cannot ask for more than it owns.
+ *
+ * \return 0 on success or -1 on error.
  */
-extern int StreamUpdateBufferJson (HTTP_STREAM *sp, int siz, char *data);
+extern int StreamUpdateBufferJson (HTTP_STREAM *sp, int siz, char *data, int cap);
 
 /*!
  * \brief Write a variable number of strings to a stream.

@@ -272,6 +272,27 @@ static void OutputRuntimeStackInfo (void)
 } /* OutputRuntimeStackInfo */
 
 /*************************************************************************/
+/*  OS_GetCurrentSP                                                      */
+/*                                                                       */
+/*  Return the live stack pointer of the running task. This is the only  */
+/*  CPU specific part of the stack overflow check in TaskSchedule(),     */
+/*  see S-052 in security-review-findings.md. Ports which do not         */
+/*  provide this function keep the check inactive (weak default).        */
+/*                                                                       */
+/*  In    : none                                                         */
+/*  Out   : none                                                         */
+/*  Return: current stack pointer                                        */
+/*************************************************************************/
+uintptr_t OS_GetCurrentSP (void)
+{
+   uintptr_t dSP;
+
+   __asm__ volatile ("mov %0, sp" : "=r" (dSP));
+
+   return(dSP);
+} /* OS_GetCurrentSP */
+
+/*************************************************************************/
 /*  GetIRQStackStart                                                     */
 /*                                                                       */
 /*  Return the IRQ stack start address.                                  */
@@ -505,14 +526,26 @@ void OS_TaskCreate (OS_TCB *pTCB, OS_TASK Task, void *pParam, int nPrio,
    addr = (uint32_t)pStack;
    if ((addr & 0x7) != 0)
    {
+      /*
+       * The alignment correction consumes 8 bytes of the size and
+       * the initial switch and call frame must still fit above
+       * them, everything below is a caller configuration error
+       * (S-053).
+       */
+      TAL_ASSERT(wStackSize >= (uint16_t)(8 + sizeof(switch_frame_t) + sizeof(call_frame_t)));
+
       /* Corrected start and size */
-      addr += 7;
-      addr &= ~7;
-      
+      addr       += 7;
+      addr       &= ~7;
       wStackSize -= 8;
-      
-      pStack = (uint8_t*)addr;
+      pStack      = (uint8_t*)addr;
    }
+
+   /*
+    * The initial switch and call frame must fit into the buffer,
+    * everything below is a caller configuration error (S-053).
+    */
+   TAL_ASSERT(wStackSize >= (uint16_t)(sizeof(switch_frame_t) + sizeof(call_frame_t)));
                                             
    /* Clear the TCB memory */
    memset(pTCB, 0x00, sizeof(OS_TCB));

@@ -150,7 +150,7 @@
 #endif
 
 #if !defined(OS_SWDOG_STACK_SIZE)
-#define OS_SWWD_STACK_SIZE    512
+#define OS_SWDOG_STACK_SIZE    512
 #endif
 
 /*
@@ -194,7 +194,7 @@ static OS_STACK(IdleStack, OS_IDLE_STACK_SIZE);
 static OS_STACK(StatStack, OS_STAT_STACK_SIZE);
 
 #if (_USE_SWWD >= 1)
-static OS_STACK(SWDogStack, OS_SWWD_STACK_SIZE);
+static OS_STACK(SWDogStack, OS_SWDOG_STACK_SIZE);
 #endif
 
 static OS_TCB TCBIdle;
@@ -901,6 +901,41 @@ static void StatUpdateTime (OS_TCB *pTask)
 /*************************************************************************/
 static void TaskSchedule (void)
 {
+   uintptr_t dSP;
+
+   /*
+    * Check the stack of the outgoing task against its lower limit,
+    * see S-052 in security-review-findings.md. The live stack pointer
+    * is read from the CPU by the port function OS_GetCurrentSP(), the
+    * limit comes from the TCB. A violation means the memory is already
+    * corrupted, so the only goal is to turn the silent corruption
+    * into a loud event.
+    */
+   dSP = OS_GetCurrentSP();
+   if (dSP < (uintptr_t)RunningTask->pStackStart)
+   {
+#if defined(__DEBUG__)
+      /*
+       * Halt the task, the debugger will show all the details at the
+       * halt position (RunningTask, dSP, pStackStart). No print: the
+       * debug build runs under debugger control, and term_printf
+       * would run on the corrupted stack with IRQs disabled anyway
+       * and could even halt inside the UART code instead of here.
+       */
+      while (1)
+      {
+         __asm__ ("nop");
+      }
+#else
+      /*
+       * Release: reset immediately. A print makes no sense here,
+       * nobody is reading the console and the reset is faster than
+       * the UART could send the message.
+       */
+      tal_BoardReset();
+#endif
+   }
+
    /*
     * Get new task from the ReadyList.
     */

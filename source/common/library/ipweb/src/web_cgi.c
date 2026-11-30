@@ -272,19 +272,19 @@ static int UploadFile (HTTPD_SESSION *hs, web_upload_t *Info)
                /* SD card is not used for the upload, set the "fd" to -1 */
                (void)fd;
                (void)rc;
-#else           
+#else
                /* The small buffer is used instead, the "/temp" folder must be used */
                fd = _open("SD0:/temp/upload.bin", _O_BINARY | _O_WRONLY | _O_CREATE_ALWAYS);
                if (-1 == fd)
                {
                   Info->Error = 1;
-                  
+
                   xfree(delim);
                   xfree(line);
-                  
+
                   return(0);
                }
-#endif               
+#endif
 
                while (avail) {
                   /* Read until the next boundary line. */
@@ -301,14 +301,14 @@ static int UploadFile (HTTPD_SESSION *hs, web_upload_t *Info)
 #if (_IP_WEB_UPLOAD_MODE_SD_TEMP == 0)
                      if ((filesize + 2) < Info->lBufferSize)
                      {
-                        Info->pBuffer[filesize++] = '\r';
-                        Info->pBuffer[filesize++] = '\n';
+                       Info->pBuffer[filesize++] = '\r';
+                       Info->pBuffer[filesize++] = '\n';
                      }
                      else
                      {
-                        Info->Error = 1;
+                       Info->Error = 1;
                      }
-#else                     
+#else
                      rc = _write(fd, "\r\n", 2);
                      if (rc > 0)
                      {
@@ -318,7 +318,7 @@ static int UploadFile (HTTPD_SESSION *hs, web_upload_t *Info)
                      {
                         Info->Error = 1;
                      }
-#endif                        
+#endif
                   }
                   eol = 0;
                   if (got >= 2 && line[got - 2] == '\r' && line[got - 1] == '\n') {
@@ -336,13 +336,13 @@ static int UploadFile (HTTPD_SESSION *hs, web_upload_t *Info)
                   {
                      Info->Error = 1;
                   }
-#else                  
+#else
                   rc = _write(fd, line, (size_t)got);
                   if (rc < 0)
                   {
                      Info->Error = 1;
                   }
-#endif                     
+#endif
                   filesize += got;
                }
                //term_printf("\r\n");
@@ -352,7 +352,7 @@ static int UploadFile (HTTPD_SESSION *hs, web_upload_t *Info)
                {
                   _close(fd);
                }
-#endif               
+#endif
 
                Info->lFileSize = filesize;
 
@@ -663,6 +663,57 @@ static int TimeGet (HTTPD_SESSION *hs)
 } /* TimeGet */
 
 /*************************************************************************/
+/*  CheckDateTime                                                        */
+/*                                                                       */
+/*  Check if the date and time are in the supported format.              */
+/*  Date: dd.mm.yyyy, Time: hh:mm:ss                                     */
+/*                                                                       */
+/*  In    : pDate, pTime                                                 */
+/*  Out   : none                                                         */
+/*  Return: 0 = OK / -1 = ERROR                                          */
+/*************************************************************************/
+static int CheckDateTime (char *pDate, char *pTime)
+{
+   int rc = -1;
+   int i;
+
+   /* Date: dd.mm.yyyy / Time: hh:mm:ss */
+   if ((strlen(pDate) >= 10) && (strlen(pTime) >= 8))
+   {
+      rc = 0;
+
+      for (i = 0; i < 10; i++)
+      {
+         if ((2 != i) && (5 != i))
+         {
+            if ((pDate[i] < '0') || (pDate[i] > '9'))
+            {
+               rc = -1;
+               break;
+            }
+         }
+      }
+
+      if (0 == rc)
+      {
+         for (i = 0; i < 8; i++)
+         {
+            if ((2 != i) && (5 != i))
+            {
+               if ((pTime[i] < '0') || (pTime[i] > '9'))
+               {
+                  rc = -1;
+                  break;
+               }
+            }
+         }
+      }
+   }
+
+   return(rc);
+} /* CheckDateTime */
+
+/*************************************************************************/
 /*  TimeSet                                                              */
 /*                                                                       */
 /*  Set local time                                                       */
@@ -725,6 +776,21 @@ static int TimeSet (HTTPD_SESSION *hs)
           *    date: dd.mm.yyyy
           *    time: hh.mm.ss
           */
+
+         /* Check the format first (S-016), otherwise the parsing
+          * below would read over the end of the strings,
+          * see security-review-findings.md. */
+         if (0 != CheckDateTime(pDate, pTime))
+         {
+            HttpSendRedirection(hs, 303, "/403.htm", NULL);
+
+            xfree(pDate);
+            xfree(pTime);
+            xfree(pRedir);
+
+            return(0);
+         }
+
          Day  = ((pDate[0] - '0') * 10)   + (pDate[1] - '0');
          Mon  = ((pDate[3] - '0') * 10)   + (pDate[4] - '0');
          Year = ((pDate[6] - '0') * 1000) + ((pDate[7] - '0') * 100) + ((pDate[8] - '0') * 10) + (pDate[9] - '0');
@@ -944,6 +1010,7 @@ static int TimeSyncSNTP (HTTPD_SESSION *hs)
    char    *pArg;
    char    *pVal;
    char    *pRedir = NULL;
+   uint32_t dPermission = hs->s_req.req_sid_perm;
 
    Avail = hs->s_req.req_length;
    while (Avail)
@@ -964,8 +1031,15 @@ static int TimeSyncSNTP (HTTPD_SESSION *hs)
 
    if (pRedir != NULL)
    {
-      IP_SNTP_TimeSync();
-      HttpSendRedirection(hs, 303, pRedir, NULL);
+      if (PERMISSION_ADMIN == dPermission)
+      {
+         IP_SNTP_TimeSync();
+         HttpSendRedirection(hs, 303, pRedir, NULL);
+      }
+      else
+      {
+         HttpSendRedirection(hs, 303, "/403.htm", NULL);
+      }
    }
 
    xfree(pRedir);
@@ -1268,16 +1342,28 @@ static int Upload (HTTPD_SESSION *hs)
    web_upload_t Info;
    int         nErr = -1;
 
+   uint32_t dPermission = hs->s_req.req_sid_perm;
+
+   /*
+    * Check permission (S-024): the upload handler must only be
+    * reachable by an admin session, the sink writes to the SD card.
+    */
+   if (PERMISSION_ADMIN != dPermission)
+   {
+      HttpSendRedirection(hs, 303, "/403.htm", NULL);
+      return(0);
+   }
+
 #if (_IP_WEB_UPLOAD_MODE_SD_TEMP == 0)
    if (NULL == UploadBuffer)
    {
-      UploadBuffer = xmalloc(XM_ID_HEAP, WEB_UPLOAD_BUFFER_SIZE);   
+      UploadBuffer = xmalloc(XM_ID_HEAP, WEB_UPLOAD_BUFFER_SIZE);
       if (NULL == UploadBuffer) return(-1);
    }
 #endif
-      
+
    memset(&Info, 0, sizeof(web_upload_t));
-   
+
    Info.pBuffer     = UploadBuffer;
    Info.lBufferSize = WEB_UPLOAD_BUFFER_SIZE;
 
@@ -1346,6 +1432,18 @@ static int Upgrade (HTTPD_SESSION *hs)
    char   *pRedirERR = NULL;
    uint8_t bIndex    = 0;
    uint8_t bType     = 0;
+
+   uint32_t dPermission = hs->s_req.req_sid_perm;
+
+   /*
+    * Check permission (S-024): the upgrade handler activates a new
+    * firmware or web image, this must only be reachable by an admin.
+    */
+   if (PERMISSION_ADMIN != dPermission)
+   {
+      HttpSendRedirection(hs, 303, "/403.htm", NULL);
+      return(0);
+   }
 
    Avail = hs->s_req.req_length;
    while (Avail)

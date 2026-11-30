@@ -2,12 +2,123 @@
 * Project: tinyone-frdmn947
 * Name   : "A small embedded DHCP and SNTP server"
 * Target : NXP FRDM-MCXN947
-* Version: 20261119
+* Version: 20261129
 ***************************************************************************
 * Tools  : SEGGER Embedded Studio 8.30c
 ***************************************************************************
 * URL    : https://www.emb4fun.de/projects/tone/index.html
 ***************************************************************************
+
+= Version 1.41 / 1.21, 29.11.2026
+   The changes in this version were found by white-box testing.
+   Detailed information can be found under:
+   source/doc/reviews/security-review-findings.md
+
+   * Fixed heap buffer overflow in the JSON body handling of the
+     web server (web_json.c, streamio.c/h).
+   * Fixed double free and memory leak in the JSON parser error
+     handling (web_json.c).
+   * Fixed heap overread in s_printf, a truncated output was read
+     beyond the buffer end (streamio.c).
+   * Fixed heap overread in the session id cookie parsing (web_sid.c).
+   * Fixed out of bound read in HttpUrlUnescape (utils.c).
+   * Fixed host header injection in the HTTP to HTTPS redirection.
+     New API HttpRegisterRedirectHost() added to uhttp, unknown
+     host names are redirected to the own IP address
+     (uhttpd.c/h, main.c).
+   * Fixed missing NULL check in WebSidLogoutTime (web_sid.c).
+   * Added date/time format check in TimeSet (web_cgi.c).
+   * Added missing permission check in TimeSyncSNTP (web_cgi.c).
+   * Fixed stored XSS in the DHCP server client table, HTML escaping
+     added for the host name and client id (ip_dhcpserver.c).
+   * Password hash now uses PBKDF2-HMAC-SHA256 with a configurable
+     number of iterations (IP_WEB_USER_PBKDF2_ITER in ipweb_conf.h)
+     instead of a single SHA-256 pass (web_user.c).
+   * Fixed the PBKDF2 input order in the password hash creation
+     (cost must be provided before salt), and hardened the error
+     handling: on a derivation error the login fails and no hash
+     is stored, the error is reported on the terminal (web_user.c).
+   * Added the missing PERMISSION_ADMIN check to the upload and
+     upgrade CGI handlers (web_cgi.c, S-024).
+   * Removed the login error counter reset from the reset1 recovery
+     path, the brute force protection can no longer be bypassed
+     by interleaving reset1 requests with wrong passwords (web_login.c, S-025).
+   * Reworked the DHCP option parser with bounds checks on every
+     option handler, options can no longer read past the receive
+     buffer (ip_dhcpserver.c, S-026).
+   * The JSON body copy routine StreamUpdateBufferJson() now clamps
+     every copy to the requested count, a buffered body remainder
+     can no longer overrun the destination buffer (streamio.c,
+     S-036).
+   * Non-origin-form request targets are now rejected with 400 Bad
+     Request before anything is allocated, and UriUnescape() no
+     longer returns NULL, closing an unauthenticated memory leak
+     in the request processing (uhttpd.c, utils.c,
+     S-038).
+   * A negative Content-Length is now clamped to zero (uhttpd.c), and
+     the JSON body parser uses a dedicated size limit
+     WEB_JSON_MAX_BODY_SIZE (32 kB, ipweb.h) with the buffer
+     allocated one byte larger, so the in-place token terminators
+     always stay inside the block (web_json.c, S-001).
+   * The login lockout timeout is now evaluated on every blocked
+     state check, the block can no longer persist indefinitely for
+     clients which never load the login page (web_sid.c, S-042).
+   * Added NULL checks at all five lwip_socket_dbg_get_socket()
+     call sites, an invalid or closed descriptor no longer crashes
+     the receive, send, header, TLS accept or DHCP paths
+     (streamio.c, responses.c, web_ssl.c, ip_dhcpserver.c, S-037).
+   * The public media extension allowlist now matches token exact
+     with sentinels instead of a substring search, an empty or
+     partial extension can no longer bypass the session check
+     (uhttpd.c, S-039).
+   * realloc and xrealloc now copy only as many bytes as the old
+     block owns instead of the full new size, a growing realloc
+     can no longer read past the old allocation (talmem.c, S-043).
+   * The memory allocator rejects sizes which would overflow the
+     alignment or the calloc element multiplication, instead of
+     allocating a too small block (talmem.c, S-045).
+   * The session slot index from the sid cookie is now validated
+     against the lower bound too, a crafted negative index can no
+     longer read out of bounds from the session table and the
+     permission consumers (web_sid.c, S-027).
+   * The task scheduler now checks the stack pointer of the outgoing
+     task against the stack limit on every context switch, a stack
+     overflow is no longer silent (debug build: halt for the debugger,
+      release build: reset). Only the stack pointer
+     access itself is implemented per CPU port, the check is
+     portable across all ports via a weak default function
+     in each port file (tcts.c, tcts_arm.c, S-052).
+   * The mDNS and LLMNR responders now validate the received datagram
+     before parsing: datagrams shorter than the DNS header are dropped,
+     the name scan uses a 16-bit counter and is bounded by the end of
+     the received datagram (no uint8 wrap-around), unterminated names
+     are dropped, and the type/class fields as well as every question
+     step must stay inside the datagram (ip_mdns.c, S-033).
+   * TAL_FATAL no longer prints build path, file or function name:
+     an assertion now halts silently for the debugger in the debug
+     build (all details visible in the call frame) and resets
+     immediately in the release build, a hung console print can no
+     longer prevent the reset. The debug output lazy init creates
+     its semaphore before setting the done flag, and the snprintf
+     timestamp result is validated before it is used as a buffer
+     index (taldebug.c, S-056).
+   * OS_TaskCreate() now validates via TAL_ASSERT that the stack
+     can hold the alignment correction and the initial switch and
+     call frame before the size arithmetic runs (the uint16 size
+     could underflow into a 64 KB memset otherwise), a smaller
+     stack fails loudly instead of corrupting memory; the
+     OS_SWDOG_STACK_SIZE define name mismatch is fixed
+     (tcts_arm.c, tcts.c, S-053).
+   * The ring buffer byte offset in tal_MISCRingAdd() and
+     tal_MISCRingGet() is now calculated in 32 bit instead of a
+     truncated 16 bit index, and tal_MISCRingSetup() validates the
+     parameters and returns TAL_OK or an error cause
+     (talmisc.c, talmisc.h, S-055).
+   * The Cortex-M ports received the same hardening: the stack
+     alignment fix of S-053 is ported to tcts_cm.c and
+     tcts_cm0plus.c, and both ports now provide the strong
+     OS_GetCurrentSP(), so the stack overflow check of S-052 is
+     active on Cortex-M targets too (tcts_cm.c, tcts_cm0plus.c).
 
 = Version 1.40 / 1.21, 19.11.2026
    * Updated MbedTLS to v4.1.2.

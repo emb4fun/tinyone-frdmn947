@@ -53,11 +53,20 @@ void HttpUrlUnescape(char *str)
         if (*ptr1 == '+')
             *ptr2++ = ' ';
         else if (*ptr1 == '%') {
+            /*
+             * Make sure that two characters are available after the
+             * percent sign, otherwise the string would be read over
+             * its end, see S-005 in security-review-findings.md.
+             */
+            if ((ptr1[1] != 0) && (ptr1[2] != 0)) {
             hexstr[0] = ptr1[1];
             hexstr[1] = ptr1[2];
             ch = (char) strtol(hexstr, 0, 16);
-            *ptr2++ = ch;
             ptr1 += 2;
+            } else {
+                ch = '%';
+            }
+            *ptr2++ = ch;
         } else
             *ptr2++ = *ptr1;
     }
@@ -81,11 +90,27 @@ char *UriUnescape(char *path)
     int x2;
     char *src = path;
     char *dst = path;
-    char last = *path;
+    char last = '/';
 
-    if (last != '/')
-        return 0;
-    while (*++src) {
+    if (path == NULL)
+        return NULL;
+
+    /*
+     * S-038: this function used to return 0 when the path did not start with
+     * '/'. The only caller assigned the result over the pointer it had just
+     * allocated, so every such request leaked that buffer and left req_url
+     * NULL for code that assumes a string. Non-absolute request targets are
+     * now rejected by the caller with 400; the filter is applied
+     * unconditionally here so that no future caller can reintroduce the leak.
+     *
+     * The loop starts at the first character and treats it as if it followed
+     * a '/'. For an absolute path that is what the previous version assumed,
+     * because the leading '/' is itself dropped by the same rule that
+     * collapses "//" - so the output for absolute paths is unchanged. dst
+     * never runs ahead of src, so the in-place rewrite stays inside the
+     * buffer that was passed in.
+     */
+    while (*src) {
         if (*src == '%' &&
             (x1 = DecodeHex(*(src + 1))) >= 0 &&
             (x2 = DecodeHex(*(src + 2))) >= 0) {
@@ -98,6 +123,7 @@ char *UriUnescape(char *path)
         if ((last != '.' && last != '/') || (*src != '.' && *src != '/'))
             *dst++ = last = *src;
 
+        src++;
     }
     *dst = 0;
 

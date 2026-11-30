@@ -601,4 +601,20 @@ void OS_TaskCreate (OS_TCB *pTCB, OS_TASK Task, void *pParam, int nPrio,
    
 } /* OS_TaskCreate */
 
+
+/*************************************************************************/
+/*  OS_GetCurrentSP                                                       */
+/*                                                                       */
+/*  Weak default of the port function, see S-052 in security-review-      */
+/*  findings.md. As long as the port does not provide the real           */
+/*  function, the stack check in TaskSchedule() stays inactive.          */
+/*                                                                       */
+/*  In    : none                                                          */
+/*  Out   : none                                                          */
+/*  Return: faked stack pointer, above every limit                       */
+/*************************************************************************/
+__attribute__((weak)) uintptr_t OS_GetCurrentSP (void)
+{
+   return(UINTPTR_MAX);
+} /* OS_GetCurrentSP */
 /*** EOF ***/

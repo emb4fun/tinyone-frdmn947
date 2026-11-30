@@ -504,7 +504,8 @@ static int Login (HTTPD_SESSION *hs)
       rc = WebUserIsValid(pUser, NULL);
       if (0 == rc)
       {
-         WebSidErrorCntSet(0);
+         /* S-025: The error counter must NOT be cleared from the reset1 path, */
+         /* otherwise the brute force protection is bypassed.           */
          WebUserGetResetRequestCode(pUser, RequestCode, sizeof(RequestCode));
       }
       else

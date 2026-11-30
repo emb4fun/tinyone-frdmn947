@@ -331,6 +331,53 @@ static int ssi_dhcps_ip_sysl (HTTPD_SESSION *hs)
 }
 
 /*************************************************************************/
+/*  HtmlEscape                                                           */
+/*                                                                       */
+/*  Copy the source string to the destination with HTML escaping.        */
+/*  The destination will be always zero terminated. This is required     */
+/*  for all data driven output, see S-019 in security-review-findings.md.*/
+/*                                                                       */
+/*  In    : pSrc, pDst, Size                                             */
+/*  Out   : pDst                                                         */
+/*  Return: pDst                                                         */
+/*************************************************************************/
+static char *HtmlEscape (const char *pSrc, char *pDst, size_t Size)
+{
+   size_t i = 0;
+
+   if ((pSrc != NULL) && (pDst != NULL) && (Size != 0))
+   {
+      while (*pSrc != 0)
+      {
+         /*
+          * Make sure that one of the possible escape
+          * sequences still fits into the destination.
+          */
+         if ((Size - i) < 8)
+         {
+            break;
+         }
+
+         switch (*pSrc)
+         {
+            case '&' :  pDst[i++] = '&'; pDst[i++] = 'a'; pDst[i++] = 'm'; pDst[i++] = 'p';                          break;
+            case '<' :  pDst[i++] = '&'; pDst[i++] = 'l'; pDst[i++] = 't'; pDst[i++] = ';';                          break;
+            case '>' :  pDst[i++] = '&'; pDst[i++] = 'g'; pDst[i++] = 't'; pDst[i++] = ';';                          break;
+            case '\"':  pDst[i++] = '&'; pDst[i++] = 'q'; pDst[i++] = 'u'; pDst[i++] = 'o'; pDst[i++] = 't'; pDst[i++] = ';'; break;
+            case '\'':  pDst[i++] = '&'; pDst[i++] = '#'; pDst[i++] = '3'; pDst[i++] = '9'; pDst[i++] = ';';        break;
+            default  :  pDst[i++] = *pSrc;                                                                           break;
+         }
+
+         pSrc++;
+      }
+
+      pDst[i] = 0;
+   }
+
+   return(pDst);
+} /* HtmlEscape */
+
+/*************************************************************************/
 /*  cgi_dhcps_table                                                      */
 /*                                                                       */
 /*  In    : hs                                                           */
@@ -344,6 +391,7 @@ static int cgi_dhcps_table (HTTPD_SESSION *hs)
    int            Len;
    int            CopySize;
    char           String[32];
+   static char    Escaped[192];   /* Big enough for 31 escaped characters */
    dhcp_entry_t *pList;
 
    IP_WEBS_CGISendHeader(hs);
@@ -380,7 +428,8 @@ static int cgi_dhcps_table (HTTPD_SESSION *hs)
             CopySize = MIN(Len, (int)(sizeof(String)-1));
             memcpy(String, pList->HostName, CopySize); /*lint !e732*/
             String[CopySize] = 0;
-            s_printf(hs->s_stream, "  <td>%s</td>\r\n", String);
+            HtmlEscape(String, Escaped, sizeof(Escaped));
+            s_printf(hs->s_stream, "  <td>%s</td>\r\n", Escaped);
          }
          else
          {
@@ -392,7 +441,8 @@ static int cgi_dhcps_table (HTTPD_SESSION *hs)
             CopySize = MIN(pList->ClientIDLen, sizeof(String)-1); /*lint !e665*/
             memcpy(String, pList->ClientID, CopySize); /*lint !e732*/
             String[CopySize] = 0;
-            s_printf(hs->s_stream, "  <td>0x%02X:%s</td>\r\n", String[0], &String[1]);
+            HtmlEscape(&String[1], Escaped, sizeof(Escaped));
+            s_printf(hs->s_stream, "  <td>0x%02X:%s</td>\r\n", String[0], Escaped);
          }
          else
          {
@@ -837,6 +887,11 @@ static uint8_t *AddOption (uint8_t *Option, uint8_t *Data, uint8_t Size, uint8_t
 /*                                                                       */
 /*  Decode DHCP options.                                                 */
 /*                                                                       */
+/*  All option handlers are bounds-aware (S-026): the option data        */
+/*  is validated against the end of the received datagram before any     */
+/*  copy is performed. Truncated options are either copied partially     */
+/*  or dropped, but never read past the receive buffer.                  */
+/*                                                                       */
 /*  In    : Msg, MsgSize                                                 */
 /*  Out   : none                                                         */
 /*  Return: none                                                         */
@@ -867,58 +922,94 @@ static msg_options_t *DecodeOptions (struct dhcp_msg *Msg, uint16_t MsgSize)
          case DHCP_OPTION_MESSAGE_TYPE:            /* 53 */
          {
             Options++;
+            if (Options >= End) { OptionsEnd = TRUE; break; }
             Len = *Options++;
 
-            MsgRxOptions.MsgType = *Options;
+            if (Options < End)
+            {
+               MsgRxOptions.MsgType = *Options;
+            }
             break;
          }
 
          case DHCP_OPTION_HOSTNAME:                /* 12 */
          {
             Options++;
+            if (Options >= End) { OptionsEnd = TRUE; break; }
             Len = *Options++;
 
             CopySize = MIN(Len, HOST_NAME_SIZE);
-            memcpy(MsgRxOptions.HostName, Options, CopySize); /*lint !e670*/
+            if ((Options + CopySize) > End)
+            {
+               CopySize = (uint8_t)(End - Options);
+            }
+            if (CopySize > 0)
+            {
+               memcpy(MsgRxOptions.HostName, Options, CopySize);
+            }
             break;
          }
 
          case DHCP_OPTION_REQUESTED_IP:            /* 50 */
          {
             Options++;
+            if (Options >= End) { OptionsEnd = TRUE; break; }
             Len = *Options++;
 
-            memcpy(&MsgRxOptions.RequestedIP, Options, 4);
+            if ((Options + 4) <= End)
+            {
+               memcpy(&MsgRxOptions.RequestedIP, Options, 4);
+            }
             break;
          }
 
          case DHCP_OPTION_LEASE_TIME:              /* 51 */
          {
             Options++;
+            if (Options >= End) { OptionsEnd = TRUE; break; }
             Len = *Options++;
 
-            memcpy(&MsgRxOptions.LeaseTime, Options, 4);
-            MsgRxOptions.LeaseTime = ntohl(MsgRxOptions.LeaseTime);
+            if ((Options + 4) <= End)
+            {
+               memcpy(&MsgRxOptions.LeaseTime, Options, 4);
+               MsgRxOptions.LeaseTime = ntohl(MsgRxOptions.LeaseTime);
+            }
             break;
          }
 
          case DHCP_OPTION_PARAMETER_REQUEST_LIST:  /* 55 */
          {
             Options++;
+            if (Options >= End) { OptionsEnd = TRUE; break; }
             Len = *Options++;
 
             CopySize = MIN(Len, REQUEST_LIST_SIZE);
-            memcpy(MsgRxOptions.RequestList, Options, CopySize);
+            if ((Options + CopySize) > End)
+            {
+               CopySize = (uint8_t)(End - Options);
+            }
+            if (CopySize > 0)
+            {
+               memcpy(MsgRxOptions.RequestList, Options, CopySize);
+            }
             break;
          }
 
          case DHCP_OPTION_CLIENT_ID:               /* 61 */
          {
             Options++;
+            if (Options >= End) { OptionsEnd = TRUE; break; }
             Len = *Options++;
 
             CopySize = MIN(Len, CLIENT_ID_SIZE);
-            memcpy(MsgRxOptions.ClientID, Options, Len); /*lint !e670*/
+            if ((Options + CopySize) > End)
+            {
+               CopySize = (uint8_t)(End - Options);
+            }
+            if (CopySize > 0)
+            {
+               memcpy(MsgRxOptions.ClientID, Options, CopySize);
+            }
             MsgRxOptions.ClientIDLen = CopySize;
             break;
          }
@@ -932,6 +1023,7 @@ static msg_options_t *DecodeOptions (struct dhcp_msg *Msg, uint16_t MsgSize)
          default:
          {
             Options++;
+            if (Options >= End) { OptionsEnd = TRUE; break; }
             Len = *Options++;
             break;
          }
@@ -1160,7 +1252,10 @@ static void DHCPTask (void *arg)
 
    /* Set local UDP port */
    Sock = lwip_socket_dbg_get_socket(TxSock); /* Hack Alert */
-   Sock->conn->pcb.udp->local_port = 67;      /* Hack Alert */
+   if ((NULL != Sock) && (NULL != Sock->conn))
+   {
+      Sock->conn->pcb.udp->local_port = 67;   /* Hack Alert */
+   }
 
    /*
     * Create server

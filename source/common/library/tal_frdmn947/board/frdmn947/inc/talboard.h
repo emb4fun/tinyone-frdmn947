@@ -157,6 +157,7 @@ void       tal_BoardRTCSetTM (struct tm *pTM);
 void       tal_BoardRTCSetUnixtime (uint32_t Unixtime);
 void       tal_BoardRTC2System (void);
 
+void       tal_BoardReset (void);
 
 /*
  * USB Device
