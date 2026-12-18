@@ -93,6 +93,36 @@ struct _HTTP_SSI_PARAM {
 
 typedef int (*HTTP_SSICMD_HANDLER) (HTTPD_SESSION*, HTTP_SSI_PARAM*);
 
+/* S-148: build a web-root relative include path from an SSI attribute.
+ * Both include forms (file= and virtual=) are root relative and
+ * traversal-checked now - the previous file= form passed the raw
+ * attribute value to _open, so a volume-qualified path read
+ * SD0:/etc/user.bin and a ../ traversal escaped the web root. */
+static char *SsiIncludePath(const char *value, int valuelen)
+{
+    int i;
+    char *path = NULL;
+
+    if (value[0] == '/')
+    {
+        value++;
+        valuelen--;
+    }
+    /* Reject traversal - the include must stay below the web root. */
+    for (i = 0; (i + 1) < valuelen; i++)
+    {
+        if ((value[i] == '.') && (value[i + 1] == '.'))
+        {
+            return(NULL);
+        }
+    }
+    if (valuelen > 0)
+    {
+        path = AllocConcatStringLen(HTTP_ROOT, value, valuelen);
+    }
+    return(path);
+}
+
 int HttpSsiIncludeHandler(HTTPD_SESSION *hs, HTTP_SSI_PARAM *prm)
 {
     int fd;
@@ -101,17 +131,14 @@ int HttpSsiIncludeHandler(HTTPD_SESSION *hs, HTTP_SSI_PARAM *prm)
         char *path = NULL;
 
         if (prm->ipar_namelen == 4 && memcmp(prm->ipar_name, "file", 4) == 0) {
-            path = AllocConcatStringLen("", prm->ipar_value, prm->ipar_valuelen);
+            /* S-148: web-root relative and traversal-checked now - the
+             * raw attribute used to go straight to _open. */
+            path = SsiIncludePath(prm->ipar_value, prm->ipar_valuelen);
         }
         else if (prm->ipar_namelen == 7 && memcmp(prm->ipar_name, "virtual", 7) == 0) {
-            if (prm->ipar_value[0] == '/')
-            {
-                path = AllocConcatStringLen(HTTP_ROOT, prm->ipar_value + 1, prm->ipar_valuelen - 1);
-            }
-            else
-            {
-                path = AllocConcatStringLen(HTTP_ROOT, prm->ipar_value, prm->ipar_valuelen);
-            }
+            /* S-148: leading slash and traversal handling moved into
+             * SsiIncludePath - shared with the file= form. */
+            path = SsiIncludePath(prm->ipar_value, prm->ipar_valuelen);
         }
         if (path) {
             fd = _open(path, _O_BINARY | _O_RDONLY);
@@ -308,6 +335,12 @@ int HttpSsiProcessFile(HTTPD_SESSION *hs, int fd)
     int cmdlen;
 
     avail = _filelength(fd);
+    if (avail <= 0)
+    {
+        /* S-148: a _filelength failure (-1) or an empty file must not
+         * size the read buffer - a negative size went to _read before. */
+        return 0;
+    }
     bufsiz = avail < 1460 ? (int) avail : 1460;
     buf = xmalloc(XM_ID_WEB, bufsiz + 1);
     buflen = 0;
@@ -396,7 +429,7 @@ int HttpSsiProcessFile(HTTPD_SESSION *hs, int fd)
                     /* Discard the buffer. */
                     buflen = 0;
                 }
-            } else {        
+            } else {
                /* No SSI command found. */
                if (bp != buf) {
                    /* If our search was not started at the beginning of
@@ -407,7 +440,7 @@ int HttpSsiProcessFile(HTTPD_SESSION *hs, int fd)
                }
                s_write(bp, 1, buflen, hs->s_stream);
                buflen = 0;
-            }      
+            }
         }
     } while (1);
     s_flush(hs->s_stream);

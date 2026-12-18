@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2014-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2014 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without 
@@ -138,6 +138,9 @@ static int TimeGet (uint32_t addr, uint32_t *unixtime, uint32_t timeout)
    int                    source_len;  
    int                    size;
    uint32_t               sntp_time;
+   uint32_t               NonceSec;
+   uint32_t               NonceFrac;
+   uint32_t               CurrentTime;
    
    
    /* Check parameters */
@@ -170,6 +173,19 @@ static int TimeGet (uint32_t addr, uint32_t *unixtime, uint32_t timeout)
    /* Li = 0, Vn = 3, Mode = 3 */
    sntp->LiVnMode = 0x1B;
    
+   /*
+    * S-034: fill the transmit timestamp with a random nonce - the
+    * server copies it into the reply's originate field, and the
+    * nonce binds the reply to this request (RFC 4330 loop check;
+    * the client cannot know the time, that is what it asks for).
+    */
+   if (TAL_OK != tal_CPURngHardwarePoll((uint8_t*)&sntp->TransmitTsSec, 8))
+   {
+      goto IPSntpTimeGetEnd;  /*lint !e801*/
+   }
+   NonceSec  = sntp->TransmitTsSec;
+   NonceFrac = sntp->TransmitTsFrac;
+
    /* Create the  socket */
    sock = socket(AF_INET, SOCK_DGRAM, 0);
    if (SOCKET_ERROR == sock)
@@ -208,10 +224,16 @@ static int TimeGet (uint32_t addr, uint32_t *unixtime, uint32_t timeout)
    
    
    /*
-    * Check the requirement of RFC4330, page 15, point 1 to 5
-    *
-    * *** ToDo ***
+    * S-034: the RFC 4330 checks that were left as a ToDo - the
+    * reply must be a server answer carrying our originate nonce;
+    * anything else is not bound to this request and gets dropped.
     */    
+   if (((sntp->LiVnMode & 0x07) != 0x04) ||
+       (sntp->OriginateTsSec != NonceSec) ||
+       (sntp->OriginateTsFrac != NonceFrac))
+   {
+      goto IPSntpTimeGetEnd;  /*lint !e801*/
+   }
    
    /*
     * Check for Kiss-of-Death (KoD), RFC4330
@@ -242,6 +264,20 @@ static int TimeGet (uint32_t addr, uint32_t *unixtime, uint32_t timeout)
    sntp_time  = ntohl(sntp->TransmitTsSec);
    sntp_time -= ((70u * 365u) + 17u) * (24u * 60u * 60u);
    
+   /*
+    * S-034: sanity window - once the clock is plausibly set
+    * (year 2000 or later), a step of more than 14 days is rejected
+    * (forged or bogus server); an unset clock (first synchron-
+    * isation) accepts any step.
+    */
+   CurrentTime = OS_UnixtimeGet();
+   if ((CurrentTime >= 946684800u) &&
+       ((sntp_time > (CurrentTime + (14u * 86400u))) ||
+        (CurrentTime > (sntp_time + (14u * 86400u)))))
+   {
+      goto IPSntpTimeGetEnd;  /*lint !e801*/
+   }
+
    /* sntp_time is now the correct unixtime, based on 1.1.1970 */
    *unixtime  = sntp_time;
 

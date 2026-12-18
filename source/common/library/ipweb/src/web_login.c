@@ -2,32 +2,32 @@
 *  Copyright (c) 2020 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
-*  Redistribution and use in source and binary forms, with or without 
-*  modification, are permitted provided that the following conditions 
+*  Redistribution and use in source and binary forms, with or without
+*  modification, are permitted provided that the following conditions
 *  are met:
-*  
-*  1. Redistributions of source code must retain the above copyright 
+*
+*  1. Redistributions of source code must retain the above copyright
 *     notice, this list of conditions and the following disclaimer.
 *
 *  2. Redistributions in binary form must reproduce the above copyright
-*     notice, this list of conditions and the following disclaimer in the 
+*     notice, this list of conditions and the following disclaimer in the
 *     documentation and/or other materials provided with the distribution.
 *
-*  3. Neither the name of the author nor the names of its contributors may 
-*     be used to endorse or promote products derived from this software 
+*  3. Neither the name of the author nor the names of its contributors may
+*     be used to endorse or promote products derived from this software
 *     without specific prior written permission.
 *
-*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS 
-*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT 
-*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS 
-*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL 
-*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, 
-*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
-*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS 
-*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED 
-*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, 
-*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF 
-*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
+*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 *  SUCH DAMAGE.
 *
 ***************************************************************************
@@ -61,7 +61,7 @@
 /*  All Structures and Common Constants                                  */
 /*=======================================================================*/
 
-#define LOGIN_OK              0  
+#define LOGIN_OK              0
 #define LOGIN_ERR_USER_PASS   -1
 #define LOGIN_ERR_BLOCKED     -2
 /* The lines above must not changes */
@@ -71,6 +71,7 @@
 #define LOGIN_ERR_RESET       -6
 #define LOGIN_ERR_PASS_OTP    -7
 #define LOGIN_ERR_PASS        -8
+#define LOGIN_ERR_SETUP       -9   /* S-041: wrong or missing setup PIN */
 
 #define LOGIN_MODE_TOTP       1
 
@@ -99,7 +100,7 @@
 static void JSONSendErrorAndCode (HTTPD_SESSION *hs, int nError, char *pCode)
 {
    s_puts("{", hs->s_stream);
-   
+
    if (0 == nError)
    {
       s_printf(hs->s_stream, "\"err\":0,\"msg\":\"none\",\"code\":\"%s\"", pCode);
@@ -124,7 +125,7 @@ static void JSONSendErrorAndCode (HTTPD_SESSION *hs, int nError, char *pCode)
 static void JSONSendError (HTTPD_SESSION *hs, int nError)
 {
    s_puts("{", hs->s_stream);
-   
+
    if (0 == nError)
    {
       s_puts("\"err\":0,\"msg\":\"none\"", hs->s_stream);
@@ -148,14 +149,31 @@ static void JSONSendError (HTTPD_SESSION *hs, int nError)
 /*************************************************************************/
 static int sys_login_init (HTTPD_SESSION *hs)
 {
-   if (0 == WebSidLoginInit())
+   int rc = WebSidLoginInit(hs);
+   
+   switch (rc)
    {
-      s_printf(hs->s_stream, "0");
+      case -1:
+      { 
+         s_printf(hs->s_stream, "-1");
+         
+         /*
+          * S-041: -1 = first-user setup active, this session has not
+          * passed the console PIN gate yet. The PIN is generated and
+          * printed on the serial console at boot and after every wrong
+          * entry - never here, it never crosses the network.
+          */
+         break;
+      }   
+      case  0: s_printf(hs->s_stream, "0"); break;
+      case  1: s_printf(hs->s_stream, "1"); break;
+      
+      default:
+      {
+         /* Do nothing */
+         break;
+      }
    }
-   else
-   {
-      s_printf(hs->s_stream, "1");
-   }   
 
    s_flush(hs->s_stream);
 
@@ -171,14 +189,14 @@ static int sys_login_init (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_login_blocked (HTTPD_SESSION *hs)
 {
-   if (0 == WebSidLoginBlocked())
+   if (0 == WebSidLoginBlocked(hs))
    {
       s_printf(hs->s_stream, "0");
    }
    else
    {
       s_printf(hs->s_stream, "1");
-   }   
+   }
 
    s_flush(hs->s_stream);
 
@@ -194,8 +212,8 @@ static int sys_login_blocked (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_login_blocked_time (HTTPD_SESSION *hs)
 {
-   s_printf(hs->s_stream, "%d", WebSidLoginBlockedTime());
-   
+   s_printf(hs->s_stream, "%d", WebSidLoginBlockedTime(hs));
+
    s_flush(hs->s_stream);
 
    return(0);
@@ -210,39 +228,43 @@ static int sys_login_blocked_time (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_login_user (HTTPD_SESSION *hs)
 {
+   char Escaped[256];
+
    if (hs->s_req.req_sid_user != NULL)
    {
-      s_printf(hs->s_stream, "%s", hs->s_req.req_sid_user);
+      /* S-073: the user name is NVM-stored data - escape it. */
+      WebHtmlEscape(Escaped, sizeof(Escaped), (const char*)hs->s_req.req_sid_user);
+      s_printf(hs->s_stream, "%s", Escaped);
    }
    else
    {
       s_printf(hs->s_stream, "???");   /*lint !e585*/
    }
-   
+
    s_flush(hs->s_stream);
 
    return(0);
 } /* sys_login_user */
 
 /*************************************************************************/
-/*  sys_login_totp                                                       */
+/*  sys_login_totp_pending                                               */
+/*                                                                       */
+/*  S-071: enrolment state for the page view - 0 = none, 1 = pending     */
+/*  and fresh, 2 = pending but stale (expired or after a reboot).       */
+/*  The secret itself is never served on a page view.                    */
 /*                                                                       */
 /*  In    : hs                                                           */
 /*  Out   : none                                                         */
 /*  Return: 0 = OK / -1 = ERROR                                          */
 /*************************************************************************/
-static int sys_login_totp (HTTPD_SESSION *hs)
+static int sys_login_totp_pending (HTTPD_SESSION *hs)
 {
-   char Code[20];
-   
-   WebUserGetTOTPSecretBase32((char*)hs->s_req.req_sid_user, Code, sizeof(Code));
-   
-   s_printf(hs->s_stream, "\"%s\"", Code);
-   
+   s_printf(hs->s_stream, "%d", WebUserTOTPPendingState((char*)hs->s_req.req_sid_user));
+
    s_flush(hs->s_stream);
 
    return(0);
-} /* sys_login_totp */
+} /* sys_login_totp_pending */
 
 /*************************************************************************/
 /*  sys_login_totp_ena                                                   */
@@ -260,7 +282,7 @@ static int sys_login_totp_ena (HTTPD_SESSION *hs)
    else
    {
       s_printf(hs->s_stream, "1");
-   }   
+   }
 
    s_flush(hs->s_stream);
 
@@ -280,7 +302,7 @@ static int sys_login_totp_issuer (HTTPD_SESSION *hs)
    s_printf(hs->s_stream, "\"TinyONE\"");
 #else
    s_printf(hs->s_stream, "\"%s\"", IP_WEB_TOTP_ISSUER);
-#endif   
+#endif
 
    s_flush(hs->s_stream);
 
@@ -297,7 +319,7 @@ static int sys_login_totp_issuer (HTTPD_SESSION *hs)
 static int sys_login_totp_label (HTTPD_SESSION *hs)
 {
    char *Hostname;
-   
+
    if (hs->s_req.req_sid_user != NULL)
    {
       s_printf(hs->s_stream, "\"%s@", hs->s_req.req_sid_user);
@@ -305,8 +327,8 @@ static int sys_login_totp_label (HTTPD_SESSION *hs)
    else
    {
       s_printf(hs->s_stream, "\"user@");
-   }    
-   
+   }
+
    Hostname = IP_IF_HostnameGet(0);
    if (Hostname != NULL)
    {
@@ -323,32 +345,6 @@ static int sys_login_totp_label (HTTPD_SESSION *hs)
 } /* sys_login_totp_label */
 
 /*************************************************************************/
-/*  sys_nonce                                                            */
-/*                                                                       */
-/*  In    : hs                                                           */
-/*  Out   : none                                                         */
-/*  Return: 0 = OK / -1 = ERROR                                          */
-/*************************************************************************/
-static int sys_nonce (HTTPD_SESSION *hs)
-{
-   char *pNonce;
-   
-   pNonce = WebSidCreateNonce(hs);
-   if (pNonce != NULL)
-   {
-      s_printf(hs->s_stream, "%s", pNonce);
-   }
-   else
-   {
-      s_printf(hs->s_stream, "00000000");
-   } 
-   
-   s_flush(hs->s_stream);
-
-   return(0);
-} /* sys_nonce */
-
-/*************************************************************************/
 /*  sys_logout_sec                                                       */
 /*                                                                       */
 /*  In    : hs                                                           */
@@ -358,7 +354,7 @@ static int sys_nonce (HTTPD_SESSION *hs)
 static int sys_logout_sec (HTTPD_SESSION *hs)
 {
    uint32_t dTime = WebSidLogoutTime(hs);
-   
+
    s_printf(hs->s_stream, "%d", dTime);
    s_flush(hs->s_stream);
 
@@ -376,8 +372,8 @@ static int Login (HTTPD_SESSION *hs)
 {
    int      rc;
    size_t   olen;
-   json_t  JSON;  
-   char   *pMode; 
+   json_t  JSON;
+   char   *pMode;
    char   *pUser;
    char   *pPass;
    char   *pCode;
@@ -392,10 +388,10 @@ static int Login (HTTPD_SESSION *hs)
    rc = IP_JSON_ParseHS(hs, &JSON, 16);
    if (-1 == rc) GOTO_END(LOGIN_ERR);
 
-   /* Check if the access is blocked for the moment */   
-   rc = WebSidLoginBlocked();
+   /* Check if the access is blocked for the moment */
+   rc = WebSidLoginBlocked(hs);
    if (1 == rc) GOTO_END(LOGIN_ERR_BLOCKED);
-   
+
    /* The mode can be NULL or "reset" */
    pMode = IP_JSON_GetString(&JSON, "mode");
 
@@ -413,7 +409,7 @@ static int Login (HTTPD_SESSION *hs)
       pPass[olen] = 0;
 
       /* Check for INIT mode */
-      if (0 == WebSidLoginInit())
+      if (0 == WebSidLoginInit(hs))
       {
          /* No INIT mode */
          pUser = IP_JSON_GetString(&JSON, "user");
@@ -423,12 +419,20 @@ static int Login (HTTPD_SESSION *hs)
          rc = WebUserIsValid(pUser, &UserMode);
          if (-1 == rc)
          {
+            /*
+             * S-134: unknown username - pay the same hash cost as
+             * the existing-user paths, so the login response time
+             * cannot enumerate usernames (the mode dispatch via
+             * WebUserIsValid() never reaches the password check
+             * for unknown names).
+             */
+            WebUserDummyHash(pPass);
             /* Invalid user */
             rc =  LOGIN_ERR_USER_PASS;
 
             /* Set SID error */
-            WebSidErrorCntSet(1);
-            if (1 == WebSidLoginBlocked())
+            WebSidErrorCntSet(hs, 1);
+            if (1 == WebSidLoginBlocked(hs))
             {
                rc = LOGIN_ERR_BLOCKED;
             }
@@ -436,14 +440,14 @@ static int Login (HTTPD_SESSION *hs)
          else
          {
             /* Valid user, and valid UserMode */
-            
+
             if (USER_MODE_NORMAL == UserMode)
             {
                /* Check user and password */
                if (0 == WebSidCheckUserPass(hs, pUser, pPass))
                {
                   /* Login not valid, check if it is blocked */
-                  if (0 == WebSidLoginBlocked())
+                  if (0 == WebSidLoginBlocked(hs))
                   {
                      /* Not valid, but must not blocked */
                      rc = LOGIN_ERR_USER_PASS;
@@ -452,9 +456,6 @@ static int Login (HTTPD_SESSION *hs)
                   {
                      /* Error, must be blocked */
                      rc = LOGIN_ERR_BLOCKED;
-            
-                     /* A new NONCE must be created for a new login */
-                     WebSidCreateNonce(hs);  
                   }
                }
                else
@@ -463,34 +464,44 @@ static int Login (HTTPD_SESSION *hs)
                   rc = LOGIN_OK;
                }
             } /* end if (USER_MODE_NORMAL == UserMode) */
-            
+
             if (USER_MODE_TOTP == UserMode)
             {
                /* This is the login for "normal" mode, but must switch for TOTP mode */
                rc = LOGIN_MODE_TOTP;
             }
-                           
+
          } /* end if WebUserIsValid(pUser, &UserMode) */
       }
-      else      
+      else
       {
          /* INIT mode */
-      
+
+         /*
+          * S-041: the setup is only accepted from a session which has
+          * passed the console PIN gate (WebSidSetupAllow, set from the
+          * set_pin.cgi path); a raw POST without the gate fails here.
+          * Every failed attempt counts into the login lockout (RF-4).
+          */
          if (0 == WebSidLoginInitSet(hs, pPass))
-         { 
+         {
             /* No error */
             rc = LOGIN_OK;
-         
-            /* A new NONCE must be created for a new login */
-            WebSidCreateNonce(hs);  
          }
          else
          {
             /* Error */
             rc = LOGIN_ERR;
-         }         
+
+            /* Set SID error */
+            WebSidErrorCntSet(hs, 1);
+            if (1 == WebSidLoginBlocked(hs))
+            {
+               rc = LOGIN_ERR_BLOCKED;
+            }
+         }
       }
-   } /* end if (NULL == pMode) */      
+   } /* end if (NULL == pMode) */
 
 
    /*
@@ -500,7 +511,7 @@ static int Login (HTTPD_SESSION *hs)
    {
       pUser = IP_JSON_GetString(&JSON, "user");
       if (NULL == pUser) GOTO_END(LOGIN_ERR);
-         
+
       rc = WebUserIsValid(pUser, NULL);
       if (0 == rc)
       {
@@ -514,8 +525,8 @@ static int Login (HTTPD_SESSION *hs)
          rc =  LOGIN_ERR_USER;
 
          /* Set SID error */
-         WebSidErrorCntSet(1);
-         if (1 == WebSidLoginBlocked())
+         WebSidErrorCntSet(hs, 1);
+         if (1 == WebSidLoginBlocked(hs))
          {
             rc = LOGIN_ERR_BLOCKED;
          }
@@ -530,22 +541,22 @@ static int Login (HTTPD_SESSION *hs)
    {
       pUser = IP_JSON_GetString(&JSON, "user");
       if (NULL == pUser) GOTO_END(LOGIN_ERR);
-      
+
       pPass = IP_JSON_GetString(&JSON, "pass");
       if (NULL == pPass) GOTO_END(LOGIN_ERR);
-      
+
       rc = mbedtls_base64_decode(pPass, strlen(pPass), &olen, pPass, strlen(pPass)); /*lint !e64*/
       if (rc != 0) GOTO_END(LOGIN_ERR);
       pPass[olen] = 0;
-      
+
       pResetCode = IP_JSON_GetString(&JSON, "code");
       if (NULL == pResetCode) GOTO_END(LOGIN_ERR);
-         
-      rc = WebUserPasswordReset(pUser, pPass, pResetCode); 
+
+      rc = WebUserPasswordReset(pUser, pPass, pResetCode);
       if (0 == rc)
       {
          /* No error */
-         WebSidErrorCntSet(0);
+         WebSidErrorCntSet(hs, 0);
          WebSidInvalidate(hs);
       }
       else
@@ -558,20 +569,20 @@ static int Login (HTTPD_SESSION *hs)
             case -3:  rc = LOGIN_ERR_RESET;     break;
             default:  rc = LOGIN_ERR;           break;
          }
-         
-         /* Check for reset error, this could be a start of a brute force attack */   
+
+         /* Check for reset error, this could be a start of a brute force attack */
          if (LOGIN_ERR_RESET == rc)
          {
             /* Set SID error */
-            WebSidErrorCntSet(1);
-            if (1 == WebSidLoginBlocked())
+            WebSidErrorCntSet(hs, 1);
+            if (1 == WebSidLoginBlocked(hs))
             {
                rc = LOGIN_ERR_BLOCKED;
             }
          }
       }
    } /* ((pMode != NULL) && (0 == strcmp(pMode == "reset1")) */
-   
+
 
    /*
     * "totp"
@@ -587,15 +598,15 @@ static int Login (HTTPD_SESSION *hs)
 
       pUser = IP_JSON_GetString(&JSON, "user");
       if (NULL == pUser) GOTO_END(LOGIN_ERR);
-      
+
       pCode = IP_JSON_GetString(&JSON, "code");
       if (NULL == pCode) GOTO_END(LOGIN_ERR);
-      
+
       /* Check user, password and code */
       if (0 == WebSidCheckUserPassTOTP(hs, pUser, pPass, (uint32_t)atol(pCode)))
       {
          /* Login not valid, check if it is blocked */
-         if (0 == WebSidLoginBlocked())
+         if (0 == WebSidLoginBlocked(hs))
          {
             /* Not valid, but must not blocked */
             rc = LOGIN_ERR_PASS_OTP;
@@ -604,9 +615,6 @@ static int Login (HTTPD_SESSION *hs)
          {
             /* Error, must be blocked */
             rc = LOGIN_ERR_BLOCKED;
-      
-            /* A new NONCE must be created for a new login */
-            WebSidCreateNonce(hs);  
          }
       }
       else
@@ -615,12 +623,12 @@ static int Login (HTTPD_SESSION *hs)
          rc = LOGIN_OK;
       }
    } /* ((pMode != NULL) && (0 == strcmp(pMode == "totp")) */
-   
 
-end:  
+
+end:
 
    IP_JSON_Delete(&JSON);
-   
+
    if (0 == RequestCode[0])
    {
       JSONSendError(hs, rc);
@@ -628,8 +636,8 @@ end:
    else
    {
       JSONSendErrorAndCode(hs, rc, RequestCode);
-   }   
-   
+   }
+
    return(0);
 } /* Login */
 
@@ -645,25 +653,32 @@ static int Logout (HTTPD_SESSION *hs)
    long      Avail;
    char    *pArg;
    char    *pVal;
+   char     Attr[48];
+   char     ClearCookie[64];
 
    Avail = hs->s_req.req_length;
-   while (Avail) 
+   while (Avail)
    {
       pArg = HttpArgReadNext(hs, &Avail);
       if (pArg != NULL)
       {
          pVal = HttpArgValue(&hs->s_req);
-         if (pVal)
-         {
-//            term_printf("%s: %s\r\n", pArg, pVal);
-         }            
+         (void)pVal; /* S-108: the commented-out console dump of the posted
+                        arguments was removed - cleartext values have no
+                        business on the serial console */
       }
-   } 
+   }
 
    WebSidInvalidate(hs);
 
-   HttpSendRedirectionCookie(hs, "sid=0; HttpOnly; Path=/", 303, "/login.htm", NULL);      
-   
+   /* S-121: same attribute constructor as the session cookie, so the
+      clearing cookie reliably overwrites it; includes Secure on
+      TLS connections (S-113). */
+   WebSidCookieAttr(hs, Attr, sizeof(Attr));
+   strcpy(ClearCookie, "sid=0");
+   strcat(ClearCookie, Attr);
+   HttpSendRedirectionCookie(hs, ClearCookie, 303, "/login.htm", NULL);
+
    return(0);
 } /* Logout */
 
@@ -679,9 +694,9 @@ static int ManageTOTP (HTTPD_SESSION *hs)
 {
    int      rc;
    size_t   olen;
-   json_t  JSON;  
+   json_t  JSON;
    char   *pMode;
-   char   *pCode; 
+   char   *pCode;
    char   *pPass;
 
    IP_WEBS_CGISendHeader(hs);
@@ -689,10 +704,10 @@ static int ManageTOTP (HTTPD_SESSION *hs)
    rc = IP_JSON_ParseHS(hs, &JSON, 8);
    if (-1 == rc) GOTO_END(LOGIN_ERR);
 
-   /* Check if the access is blocked for the moment */   
-   rc = WebSidLoginBlocked();
+   /* Check if the access is blocked for the moment */
+   rc = WebSidLoginBlocked(hs);
    if (1 == rc) GOTO_END(LOGIN_ERR_BLOCKED);
-   
+
    /* The mode can be "enable" or "disable" */
    pMode = IP_JSON_GetString(&JSON, "mode");
 
@@ -715,10 +730,10 @@ static int ManageTOTP (HTTPD_SESSION *hs)
       {
          /* Invalidate session, to force a new login with the new password */
          WebSidInvalidate(hs);
-      
+
       } /* end if WebUserTOTPIsValid */
    }
-   
+
    /*
     * "disable"
     */
@@ -737,16 +752,51 @@ static int ManageTOTP (HTTPD_SESSION *hs)
       {
          /* Invalid pass */
          rc = LOGIN_ERR_PASS;
-         
+
          /* Set SID error */
-         WebSidErrorCntSet(1);
-         if (1 == WebSidLoginBlocked())
+         WebSidErrorCntSet(hs, 1);
+         if (1 == WebSidLoginBlocked(hs))
          {
             rc = LOGIN_ERR_BLOCKED;
          }
       }
    }
-   
+
+   /*
+    * "enrol" - S-071: the explicit enrolment action. The seed is generated
+    * ONCE here, persisted immediately and served in THIS response only -
+    * a page view never carries the seed (sys_login_totp_pending serves
+    * the state instead).
+    */
+   else if ((pMode != NULL) && (0 == strcmp(pMode, "enrol")))
+   {
+      char Secret[33];   /* S-119: 32 base32 characters for the 160-bit secret */
+
+      rc = WebUserGetTOTPSecretBase32((char*)hs->s_req.req_sid_user, Secret, sizeof(Secret));
+      if (rc < 0)
+      {
+         /* Invalid user */
+         rc = LOGIN_ERR_USER_PASS;
+      }
+      else if (1 == rc)
+      {
+         /* TOTP is already enabled */
+         rc = LOGIN_ERR;
+      }
+      else
+      {
+         /* The one-time secret goes out in this response only. */
+         s_puts("{", hs->s_stream);
+         s_printf(hs->s_stream, "\"err\":0,\"secret\":\"%s\"", Secret);
+         s_puts("}", hs->s_stream);
+         s_flush(hs->s_stream);
+
+         IP_JSON_Delete(&JSON);
+
+         return(0);
+      }
+   }
+
    /*
     * Invalid mode
     */
@@ -754,14 +804,14 @@ static int ManageTOTP (HTTPD_SESSION *hs)
    {
       rc = LOGIN_ERR;
    }
-   
 
-end:  
+
+end:
 
    IP_JSON_Delete(&JSON);
-  
+
    JSONSendError(hs, rc);
-   
+
    return(0);
 } /* ManageTOTP */
 
@@ -782,15 +832,15 @@ static int ChangePass (HTTPD_SESSION *hs)
    char  *pOldPass = NULL;
    char  *pNewPass = NULL;
    char  *pRedir   = NULL;
-   
-   /* Check if the access is blocked for the moment */   
-   rc = WebSidLoginBlocked();
+
+   /* Check if the access is blocked for the moment */
+   rc = WebSidLoginBlocked(hs);
    if (0 == rc)
    {
-      /* Not blocked */ 
+      /* Not blocked */
 
       Avail = hs->s_req.req_length;
-      while (Avail) 
+      while (Avail)
       {
          pArg = HttpArgReadNext(hs, &Avail);
          if (pArg != NULL)
@@ -798,8 +848,6 @@ static int ChangePass (HTTPD_SESSION *hs)
             pVal = HttpArgValue(&hs->s_req);
             if (pVal)
             {
-//               term_printf("%s: %s\r\n", pArg, pVal);
-            
                if      (strcmp(pArg, "old_pass") == 0)
                {
                   pOldPass = xstrdup(XM_ID_WEB, pVal);
@@ -812,11 +860,11 @@ static int ChangePass (HTTPD_SESSION *hs)
                {
                   pRedir = xstrdup(XM_ID_WEB, pVal);
                }
-            }            
+            }
          }
-      } 
+      }
 
-      if (pRedir != NULL)
+      if ((NULL != pRedir) && (NULL != pOldPass) && (NULL != pNewPass))
       {
          /* New and New2 are equal, set New if Old is valid */
          rc = WebSidSetNewPass(hs, pOldPass, pNewPass);
@@ -835,7 +883,7 @@ static int ChangePass (HTTPD_SESSION *hs)
          {
             /* Invalidate session, to force a new login with the new password */
             WebSidInvalidate(hs);
-         
+
             /* Change redir to "/index.htm" */
             pStr = xmalloc(XM_ID_WEB, 16);
             if (pStr != NULL)
@@ -845,17 +893,101 @@ static int ChangePass (HTTPD_SESSION *hs)
                pRedir = pStr;
             }
          }
-   
+
          HttpSendRedirection(hs, 303, pRedir, NULL);
+      }
+      else
+      {
+         /* S-103: an incomplete change-pass request (missing redirect
+            target or missing password argument) used to fall through
+            silently and to pass NULL into WebSidSetNewPass; it is
+            answered with an explicit 400 error page now. */
+         HttpSendError(hs, 400);
       }
 
       xfree(pOldPass);
       xfree(pNewPass);
       xfree(pRedir);
    }
-            
+
    return(0);
 } /* ChangePass */
+
+/*************************************************************************/
+/*  SetPin                                                               */
+/*                                                                       */
+/*  In    : hs                                                           */
+/*  Out   : none                                                         */
+/*  Return: 0 = OK / -1 = ERROR                                          */
+/*************************************************************************/
+static int SetPin (HTTPD_SESSION *hs)
+{
+   /*
+    * S-041: console-gated first-user setup - the endpoint used by the
+    * login page while the INIT mode is active. The request must carry
+    * the setup PIN shown on the serial console; a wrong PIN rotates
+    * the code (new code on the console) and counts into the login
+    * lockout. On success the session is marked as allowed to install
+    * the first-user password (WebSidSetupAllow / WebSidLoginInitSet).
+    */
+   int      rc;
+   json_t   JSON;
+   char    *pPin;
+
+   IP_WEBS_CGISendHeader(hs);
+
+   rc = IP_JSON_ParseHS(hs, &JSON, 8);
+   if (-1 == rc) GOTO_END(LOGIN_ERR);
+
+   /* Check if the access is blocked for the moment */
+   rc = WebSidLoginBlocked(hs);
+   if (1 == rc) GOTO_END(LOGIN_ERR_BLOCKED);
+
+   /* Only in the INIT mode a setup PIN can be checked */
+   if (0 == WebSidLoginInit(hs)) GOTO_END(LOGIN_ERR);
+
+   pPin = IP_JSON_GetString(&JSON, "code");
+   if (NULL == pPin)
+   {
+      /* Incomplete request, count it as a failed setup attempt */
+      rc = LOGIN_ERR_SETUP;
+      WebSidErrorCntSet(hs, 1);
+      if (1 == WebSidLoginBlocked(hs))
+      {
+         rc = LOGIN_ERR_BLOCKED;
+      }
+      GOTO_END(rc);
+   }
+
+   /* Check the console PIN; a wrong PIN rotates the code (console) */
+   rc = WebUserFirstUserCheckPin(pPin);
+   if (0 == rc)
+   {
+      /* PIN is valid, allow the first-user setup for THIS session */
+      WebSidSetupAllow(hs);
+      rc = LOGIN_OK;
+   }
+   else
+   {
+      /* Error: wrong PIN, a new PIN is printed on the console */
+      rc = LOGIN_ERR_SETUP;
+
+      /* Set SID error */
+      WebSidErrorCntSet(hs, 1);
+      if (1 == WebSidLoginBlocked(hs))
+      {
+         rc = LOGIN_ERR_BLOCKED;
+      }
+   }
+
+end:
+
+   IP_JSON_Delete(&JSON);
+
+   JSONSendError(hs, rc);
+
+   return(0);
+} /* SetPin */
 
 
 /*
@@ -867,13 +999,12 @@ static const SSI_EXT_LIST_ENTRY SSIList[] =
    { "sys_login_blocked",        sys_login_blocked      },
    { "sys_login_blocked_time",   sys_login_blocked_time },
    { "sys_login_user",           sys_login_user         },
-   { "sys_login_totp",           sys_login_totp         },
+   { "sys_login_totp_pending",   sys_login_totp_pending },
    { "sys_login_totp_ena",       sys_login_totp_ena     },
    { "sys_login_totp_issuer",    sys_login_totp_issuer  },
    { "sys_login_totp_label",     sys_login_totp_label   },
-   { "sys_nonce",                sys_nonce              },
    { "sys_logout_sec",           sys_logout_sec         },
-   
+
    {NULL, NULL}
 };
 
@@ -882,10 +1013,11 @@ static const SSI_EXT_LIST_ENTRY SSIList[] =
  */
 static const CGI_LIST_ENTRY CGIList[] =
 {
-   { "cgi-bin/login.cgi",        Login      },
-   { "cgi-bin/logout.cgi",       Logout     },
-   { "cgi-bin/totp.cgi",         ManageTOTP },   
-   { "cgi-bin/change_pass.cgi",  ChangePass },   
+   { "cgi-bin/login.cgi",        Login,      CGI_PERM_PREAUTH     },
+   { "cgi-bin/logout.cgi",       Logout,     CGI_PERM_ANY_SESSION },
+   { "cgi-bin/totp.cgi",         ManageTOTP, CGI_PERM_ANY_SESSION },
+   { "cgi-bin/change_pass.cgi",  ChangePass, CGI_PERM_ANY_SESSION },
+   { "cgi-bin/set_pin.cgi",      SetPin,     CGI_PERM_PREAUTH     },
 
    {NULL, NULL}
 };
@@ -907,7 +1039,7 @@ void IP_WEBS_LoginInit (void)
 {
    IP_WEBS_SSIListAdd((SSI_EXT_LIST_ENTRY*)SSIList);
    IP_WEBS_CGIListAdd((CGI_LIST_ENTRY*)CGIList);
-   
+
    WebUserInit();
 
 } /* IP_WEBS_LoginInit */

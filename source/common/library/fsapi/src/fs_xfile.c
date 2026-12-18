@@ -79,9 +79,53 @@ static uint8_t          *pImageBuffer = NULL;
 static char             *pDataName    = NULL;
 static uint32_t          dDataVersion = 0;
 
+/*
+ * S-116: size of the mounted data region (the area behind the image
+ * header, after decompression). Every FAT offset is validated against
+ * it, so a crafted image can no longer point the file layer into
+ * arbitrary heap memory.
+ */
+static uint32_t          dImageSize   = 0;
+
 /*=======================================================================*/
 /*  Definition of all local Procedures                                   */
 /*=======================================================================*/
+
+/*************************************************************************/
+/*  FatRegionIsValid                                                     */
+/*                                                                       */
+/*  S-116: validate the FAT of a mounted image region. Every entry must  */
+/*  point to a NUL-terminated name and to data fully inside the region,  */
+/*  and a terminator entry must exist inside it - otherwise the open()   */
+/*  walk could run past the buffer.                                      */
+/*                                                                       */
+/*  In    : pFat, dSize                                                  */
+/*  Out   : none                                                         */
+/*  Return: 1 = valid / 0 = invalid                                      */
+/*************************************************************************/
+static int FatRegionIsValid (XFILE_FAT_ENTRY *pFat, uint32_t dSize)
+{
+   uint32_t dMaxEntries = dSize / sizeof(XFILE_FAT_ENTRY);
+   uint32_t i;
+
+   for (i = 0; i < dMaxEntries; i++)
+   {
+      /* The terminator entry ends the FAT, in range. */
+      if (pFat[i].dFilename == 0) return(1);
+
+      /* Name offset and its terminator must be inside the region. */
+      if (pFat[i].dFilename >= dSize) return(0);
+      if (memchr((uint8_t*)pFat + pFat[i].dFilename, 0,
+                 (size_t)(dSize - pFat[i].dFilename)) == NULL) return(0);
+
+      /* Data offset and length must be inside the region. */
+      if (pFat[i].dData > dSize) return(0);
+      if (pFat[i].dFilelength > (dSize - pFat[i].dData)) return(0);
+   }
+
+   /* No terminator within the region. */
+   return(0);
+}
 
 /*************************************************************************/
 /*  xfile_open                                                           */
@@ -117,8 +161,14 @@ static int xfile_open (const char *name, int mode)
       /* Check for valid descriptors */
       if (pFCB != NULL)
       {
+         /*
+          * S-116: the walk is bounded by the mounted data region;
+          * xfile_Mount verified that a terminator exists inside it
+          * and validated every entry up to it.
+          */
          i = 0;
-         while(pDir[i].dFilename != 0)
+         while ((i < (int)(dImageSize / sizeof(XFILE_FAT_ENTRY))) &&
+                (pDir[i].dFilename != 0))
          {
             pName = (char*)(pImageBuffer + pDir[i].dFilename);
             if (0 == strcmp(pName, name))
@@ -368,7 +418,10 @@ int xfile_Check (uint8_t *pImage, uint32_t ImageSize)
    XFILE_HEADER *pHeader;
    uint32_t       CRC32;
    
-   (void)ImageSize;
+   /* S-064: The image size must be checked before the header is
+    * accessed, a smaller image can not contain a valid header.
+    */
+   if (ImageSize < sizeof(XFILE_HEADER)) return(XFILE_ERROR_NO_WEB);
 
    pHeader = (XFILE_HEADER*)pImage;  /*lint !e826*/
 
@@ -384,12 +437,23 @@ int xfile_Check (uint8_t *pImage, uint32_t ImageSize)
          if ((0 == pHeader->dDataCompSize) && (0 == pHeader->dDataCompCRC32))
          {
             /* No compressed data */
-            
-            /* Check xfile data CRC32 */
-            CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)&pImage[sizeof(XFILE_HEADER)], pHeader->dDataTotalSize);
-            if (CRC32 == pHeader->dDataCRC32)
+
+            /* S-064: The data size in the header must fit into the
+             * uploaded image, otherwise the CRC check below would
+             * read past the end of the upload buffer.
+             */
+            if (pHeader->dDataTotalSize <= (ImageSize - sizeof(XFILE_HEADER)))
             {
-               nErr = 0;
+               /* Check xfile data CRC32 */
+               CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)&pImage[sizeof(XFILE_HEADER)], pHeader->dDataTotalSize);
+               if (CRC32 == pHeader->dDataCRC32)
+               {
+                  nErr = 0;
+               }
+               else
+               {
+                  nErr = XFILE_ERROR_CRC;
+               }
             }
             else
             {
@@ -399,12 +463,23 @@ int xfile_Check (uint8_t *pImage, uint32_t ImageSize)
          else
          {
             /* Compressed data */
-         
-            /* Check xfile compressed CRC32 */
-            CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)&pImage[sizeof(XFILE_HEADER)], pHeader->dDataCompSize);
-            if (CRC32 == pHeader->dDataCompCRC32)
+
+            /* S-064: The compressed data size must fit into the
+             * uploaded image too, only the hashed size is checked,
+             * dDataTotalSize may legitimately be the uncompressed size.
+             */
+            if (pHeader->dDataCompSize <= (ImageSize - sizeof(XFILE_HEADER)))
             {
-               nErr = 0;
+               /* Check xfile compressed CRC32 */
+               CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)&pImage[sizeof(XFILE_HEADER)], pHeader->dDataCompSize);
+               if (CRC32 == pHeader->dDataCompCRC32)
+               {
+                  nErr = 0;
+               }
+               else
+               {
+                  nErr = XFILE_ERROR_CRC;
+               }
             }
             else
             {
@@ -439,11 +514,21 @@ uint8_t *xfile_Mount (uint8_t *pImage, uint32_t ImageSize)
    uint32_t      dNewBufferSize;
    int           nRet;
    
-   (void)ImageSize;
+   /*
+    * S-116: the size of the mounted image is the bound for everything
+    * below. A smaller image can not contain a valid header, and the
+    * header-declared data sizes must fit into it - the Check side was
+    * hardened with S-064, the mount side was not.
+    */
+   if (ImageSize < sizeof(XFILE_HEADER))
+   {
+      return(NULL);
+   }
    
    pHeader      = (XFILE_HEADER*)pImage;  /*lint !e826*/
    pDir         = NULL;
    pImageBuffer = NULL;
+   dImageSize   = 0;
    
    if ( (XFILE_HEADER_MAGIC_1 == pHeader->dMagic1)      &&
         (XFILE_HEADER_MAGIC_2 == pHeader->dMagic2)      &&
@@ -463,46 +548,79 @@ uint8_t *xfile_Mount (uint8_t *pImage, uint32_t ImageSize)
          {
             /* No compressed data */
       
-            /* Check xfile data CRC32 */
-            CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)pDir, pHeader->dDataTotalSize);
-            if (CRC32 == pHeader->dDataCRC32)
+            /* S-116: the data region must fit into the image. */
+            if (pHeader->dDataTotalSize <= (ImageSize - sizeof(XFILE_HEADER)))
             {
-               pImageBuffer = (uint8_t*)pDir;
-               pBuffer      = pImage;
+               /* Check xfile data CRC32 */
+               CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)pDir, pHeader->dDataTotalSize);
+               if (CRC32 == pHeader->dDataCRC32)
+               {
+                  /*
+                   * S-116: validate the FAT before the image is used -
+                   * offsets and lengths come from the image itself.
+                   */
+                  if (FatRegionIsValid(pDir, pHeader->dDataTotalSize) != 0)
+                  {
+                     pImageBuffer = (uint8_t*)pDir;
+                     dImageSize   = pHeader->dDataTotalSize;
+                     pBuffer      = pImage;
+                  }
+                  else
+                  {
+                     pDir = NULL;
+                  }
+               }
             }
          }
          else
          {
             /* Compressed data */
             
-            /* Check xfile compressed CRC32 */
-            CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)pDir, pHeader->dDataCompSize);
-            if (CRC32 == pHeader->dDataCompCRC32)
+            /* S-116: the compressed data must fit into the image. */
+            if (pHeader->dDataCompSize <= (ImageSize - sizeof(XFILE_HEADER)))
             {
-               /* Uncompress data */
-               dNewBufferSize = pHeader->dDataTotalSize;
-               pNewBuffer     = (uint8_t*)xmalloc(XM_ID_HEAP, pHeader->dDataTotalSize);
-               if (pNewBuffer != NULL)
+               /* Check xfile compressed CRC32 */
+               CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)pDir, pHeader->dDataCompSize);
+               if (CRC32 == pHeader->dDataCompCRC32)
                {
-                  nRet = uncompress(pNewBuffer, (uLongf*)&dNewBufferSize, (const uint8_t*)pDir, pHeader->dDataCompSize);
-                  if (0 == nRet) /* Uncompress OK */
+                  /* Uncompress data */
+                  dNewBufferSize = pHeader->dDataTotalSize;
+                  pNewBuffer     = (uint8_t*)xmalloc(XM_ID_HEAP, pHeader->dDataTotalSize);
+                  if (pNewBuffer != NULL)
                   {
-                     /* Check uncompressed CRC */
-                     CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)pNewBuffer, pHeader->dDataTotalSize);
-                     if (CRC32 == pHeader->dDataCRC32)
+                     nRet = uncompress(pNewBuffer, (uLongf*)&dNewBufferSize, (const uint8_t*)pDir, pHeader->dDataCompSize);
+                     if (0 == nRet) /* Uncompress OK */
                      {
-                        pDir         = (XFILE_FAT_ENTRY*)pNewBuffer;   /*lint !e826*/
-                        pImageBuffer = pNewBuffer;
-                        pBuffer      = pNewBuffer;
+                        /* Check uncompressed CRC */
+                        CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)pNewBuffer, pHeader->dDataTotalSize);
+                        if (CRC32 == pHeader->dDataCRC32)
+                        {
+                           /*
+                            * S-116: validate the FAT of the decompressed
+                            * region before the image is used.
+                            */
+                           if (FatRegionIsValid((XFILE_FAT_ENTRY*)pNewBuffer, pHeader->dDataTotalSize) != 0)
+                           {
+                              pDir         = (XFILE_FAT_ENTRY*)pNewBuffer;   /*lint !e826*/
+                              pImageBuffer = pNewBuffer;
+                              dImageSize   = pHeader->dDataTotalSize;
+                              pBuffer      = pNewBuffer;
+                           }
+                           else
+                           {
+                              pDir = NULL;
+                              xfree(pNewBuffer);
+                           }
+                        }
+                        else
+                        {
+                           xfree(pNewBuffer);
+                        }
                      }
                      else
                      {
                         xfree(pNewBuffer);
                      }
-                  }
-                  else
-                  {
-                     xfree(pNewBuffer);
                   }
                }
             }
@@ -525,6 +643,8 @@ uint8_t *xfile_Mount (uint8_t *pImage, uint32_t ImageSize)
 void xfile_UnMount (void)
 {
    pImageBuffer = NULL;
+   pDir         = NULL;
+   dImageSize   = 0;
    pDataName    = NULL;
    dDataVersion = 0;
    

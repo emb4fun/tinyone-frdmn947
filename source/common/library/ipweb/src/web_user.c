@@ -68,7 +68,13 @@
 #define SALT_SIZE       8
 #define USER_SIZE       31
 #define HASH_SIZE       32
-#define TOTP_SIZE       10
+#define TOTP_SIZE       20   /* S-119: RFC 4226 R6 requires >= 160 bits for HMAC-SHA1 secrets; was 10 */
+
+/*
+ * S-041: length of the boot-bound setup PIN for the console-gated
+ * first-user setup, see security-review-findings.md.
+ */
+#define SETUP_PIN_SIZE  6
 
 typedef struct _user_
 {
@@ -108,7 +114,28 @@ typedef struct _user_db_
 //static user_t UserList[USER_CNT];
 static user_db_t UserDB;
 
+/*
+ * S-071: RAM overlay for the pending-enrolment hint. The pending flag and
+ * the seed itself persist in the user DB; this timestamp only drives the
+ * GUI state ("enrolment running" vs "request a new code"). A boot zeroes
+ * it, which reads as stale - the enrolment itself survives the reboot,
+ * because the enable verifies against the persisted seed.
+ */
+#define TOTP_PENDING_TTL_SEC   (10*60)
+
+static uint32_t dTOTPPendingStart[USER_CNT];
+
 static int nMustInitDB;
+
+/*
+ * S-041: the first-user setup PIN lives in RAM only. It is generated
+ * once per boot when the credential store is missing or corrupt and
+ * is printed on the serial console - it is never stored, never served
+ * on a page and never logged anywhere. A wrong entry rotates it (a
+ * new PIN is printed on the console); the first successful check wipes
+ * it (one-time use), and a completed first-user setup wipes it too.
+ */
+static char UserSetupPin[SETUP_PIN_SIZE + 1];
 
 /*=======================================================================*/
 /*  Definition of all local Procedures                                   */
@@ -349,13 +376,68 @@ static void CreateTOTP (uint8_t *pTOTP)
 } /* CreateTOTP */
 
 /*************************************************************************/
+/*  CreateSetupPin                                                       */
+/*                                                                       */
+/*  S-041: generate the boot-bound first-user setup PIN from the TRNG.   */
+/*  Rejection sampling (bytes >= 250 are discarded) keeps the digit      */
+/*  distribution uniform.                                                */
+/*                                                                       */
+/*  In    : none                                                         */
+/*  Out   : none                                                         */
+/*  Return: none                                                         */
+/*************************************************************************/
+static void CreateSetupPin (void)
+{
+   uint8_t bDigit;
+   int     nIndex = 0;
+
+   while (nIndex < SETUP_PIN_SIZE)
+   {
+      tal_CPURngHardwarePoll(&bDigit, 1);
+      if (bDigit < 250)
+      {
+         UserSetupPin[nIndex] = (char)('0' + (bDigit % 10));   /*lint !e571*/
+         nIndex++;
+      }
+   }
+
+   UserSetupPin[SETUP_PIN_SIZE] = 0;
+
+} /* CreateSetupPin */
+
+/*************************************************************************/
+/*  PrintSetupPin                                                        */
+/*                                                                       */
+/*  S-041: the setup PIN is printed on the serial console ONLY - the    */
+/*  device has no telnet/SSH, so the PIN never leaves the device over    */
+/*  the network.                                                         */
+/*                                                                       */
+/*  In    : pReason                                                      */
+/*  Out   : none                                                         */
+/*  Return: none                                                         */
+/*************************************************************************/
+static void PrintSetupPin (const char *pReason)
+{
+   /*
+    * S-041: no separator in the console output - the operator would
+    * type it along with the PIN (owner decision, audit item 73).
+    */
+   term_printf("\r\n");
+   term_printf("!!! %s\r\n", pReason);
+   term_printf("!!! First-user setup active.\r\n");
+   term_printf("!!! Setup PIN required: %s\r\n", UserSetupPin);
+   term_printf("\r\n");
+
+} /* PrintSetupPin */
+
+/*************************************************************************/
 /*  CreateHashBySalt                                                     */
 /*                                                                       */
 /*  In    : pSalt, pPass, PassLen, pHash                                 */
 /*  Out   : pHash                                                        */
 /*  Return: 0 = OK / -1 = ERROR                                          */
 /*************************************************************************/
-static int CreateHashBySalt (uint8_t *pSalt, char *pPass, size_t PassLen, uint8_t *pHash)
+static int CreateHashBySalt (const uint8_t *pSalt, char *pPass, size_t PassLen, uint8_t *pHash)
 {
    psa_status_t                   status;
    psa_key_derivation_operation_t Derive = PSA_KEY_DERIVATION_OPERATION_INIT;
@@ -508,7 +590,32 @@ static int UserDBRead (void)
          dCRC32 = adler32(ADLER_START_VALUE, (uint8_t*)&UserDB, sizeof(UserDB) - sizeof(uint32_t));
          if (dCRC32 == UserDB.dCRC32)
          {
-            rc = 0;
+            /*
+             * S-145 header hardening: a CRC-intact file with a wrong
+             * magic or size/version is not this product's store - a
+             * foreign or an incompatible-format file fails closed
+             * into the first-user setup as well.
+             */
+            if ((UserDB.dMagic != USER_MAGIC) ||
+                (UserDB.dSizeVersion != USER_SIZEVER))
+            {
+               rc = -1;
+            }
+            else
+            {
+               rc = 0;
+            }
+         }
+         else
+         {
+            /*
+             * S-145: a store whose CRC does not match cannot be trusted
+             * in any field - treat it exactly like a missing file
+             * (owner decision 13.12.2026, binding): fail closed into
+             * the first-user setup instead of silently running a
+             * corrupted database.
+             */
+            rc = -1;
          }
       }
       else
@@ -519,6 +626,72 @@ static int UserDBRead (void)
 
    return(rc);
 } /* UserDBRead */
+
+/*************************************************************************/
+/*  CheckSetupPin                                                        */
+/*                                                                       */
+/*  S-041: constant-time check of the entered setup PIN against the     */
+/*  boot-bound code. Separators (e.g. "482-913") are tolerated, only the */
+/*  digits are compared; exactly SETUP_PIN_SIZE digits must be present.  */
+/*                                                                       */
+/*  In    : pPin                                                         */
+/*  Out   : none                                                         */
+/*  Return: 0 = match / -1 = no match                                    */
+/*************************************************************************/
+static int CheckSetupPin (const char *pPin)
+{
+   int           rc     = -1;
+   int           nIndex;
+   int           nCount = 0;
+   char          Digits[SETUP_PIN_SIZE];
+   volatile int  nDiff;
+
+   /* Check parameters, an empty RAM PIN fails closed */
+   if ((pPin != NULL) && (0 != UserSetupPin[0]))
+   {
+      /* Collect the digits, separators (e.g. "-") are ignored */
+      while ((*pPin != 0) && (nCount < SETUP_PIN_SIZE))
+      {
+         if ((*pPin >= '0') && (*pPin <= '9'))
+         {
+            Digits[nCount] = *pPin;
+            nCount++;
+         }
+         pPin++;
+      }
+
+      if (nCount == SETUP_PIN_SIZE)
+      {
+         /* No further digit is allowed behind the collected six */
+         while (*pPin != 0)
+         {
+            if ((*pPin >= '0') && (*pPin <= '9'))
+            {
+               nCount++;   /* Oversize marker, fails the next check */
+               break;
+            }
+            pPin++;
+         }
+      }
+
+      if (nCount == SETUP_PIN_SIZE)
+      {
+         /* S-041: constant-time compare, all PIN bytes are read */
+         nDiff = 0;
+         for (nIndex = 0; nIndex < SETUP_PIN_SIZE; nIndex++)
+         {
+            nDiff += (Digits[nIndex] != UserSetupPin[nIndex]);
+         }
+
+         if (0 == nDiff)
+         {
+            rc = 0;   /* PIN is valid */
+         }
+      }
+   }
+
+   return(rc);
+} /* CheckSetupPin */
 
 /*=======================================================================*/
 /*  All code exported                                                    */
@@ -558,7 +731,9 @@ void WebUserInit (void)
       UserDB.User[USER_ADMIN].Mode = USER_MODE_NORMAL;
       UserDB.User[USER_ADMIN].dPermission = 0xFFFFFFFF;
 
-#if 0
+#if (_IP_WEB_USER_TEST_SEED >= 1)
+      #warning _IP_WEB_USER_TEST_SEED must only be used for tests
+       
       /*
        * Setup guest
        */
@@ -590,6 +765,31 @@ void WebUserInit (void)
       UserDB.User[3].dPermission = 0x00000002;
 #endif
 
+      /*
+       * S-041: console-gated first-user setup. The boot-bound setup PIN
+       * is generated in RAM only; the console banner is NOT printed here
+       * - the print moved to the end of the boot sequence in main.c
+       * (WebUserFirstUserShowPin, after IP_WEBS_Init) so the lines land
+       * at the visible end of the boot log and cannot be missed while
+       * the terminal is still coming up (owner on-target feedback,
+       * audit item 73). A network-only attacker can no longer complete
+       * the first-user setup.
+       */
+#if (_IP_WEBS_IGNORE_USER_BIN_CHECK >= 1)
+      /*
+       * S-041 escape hatch (owner decision 17.12.2026, ipweb_conf.h):
+       * the console PIN gate is compiled out for this build - no PIN is
+       * generated, the boot banner and the p-key reprint stay silent
+       * (WebUserFirstUserShowPin fails closed on an empty RAM PIN), and
+       * the INIT mode serves the password setup form directly
+       * (WebSidLoginInit). This re-opens the pre-S-041 network path
+       * to the first-user setup - for a field upgrade without terminal
+       * access ONLY, remove after the upgrade.
+       */
+      #warning IP_WEBS_IGNORE_USER_BIN_CHECK must only be used for a field upgrade without terminal access
+#else
+      CreateSetupPin();
+#endif
    }
    else
    {
@@ -611,6 +811,65 @@ int WebUserIsFirstUser (void)
 {
    return(nMustInitDB);
 } /* WebUserIsFirstUser */
+
+/*************************************************************************/
+/*  WebUserFirstUserCheckPin                                             */
+/*                                                                       */
+/*  S-041: verify the console setup PIN of the first-user setup. A wrong */
+/*  PIN rotates the RAM code and prints the new one on the serial        */
+/*  console, so a brute-force attempt over the network gains nothing -  */
+/*  every attempt runs against a fresh unknown code, and the caller      */
+/*  counts every failure into the login lockout. The first successful    */
+/*  check wipes the PIN (one-time use).                                  */
+/*                                                                       */
+/*  In    : pPin                                                         */
+/*  Out   : none                                                         */
+/*  Return: 0 = PIN is valid / -1 = wrong PIN (code rotated)             */
+/*************************************************************************/
+int WebUserFirstUserCheckPin (const char *pPin)
+{
+   int rc = -1;
+
+   /* Only the first-user INIT mode expects a setup PIN */
+   if (1 == nMustInitDB)
+   {
+      if (0 == CheckSetupPin(pPin))
+      {
+         /* One-time use: wipe the RAM copy */
+         memset(UserSetupPin, 0x00, sizeof(UserSetupPin));
+         rc = 0;
+      }
+      else
+      {
+         /* Wrong PIN: rotate and show the new one on the console */
+         CreateSetupPin();
+         PrintSetupPin("Setup PIN wrong, a new PIN was generated.");
+      }
+   }
+
+   return(rc);
+} /* WebUserFirstUserCheckPin */
+
+/*************************************************************************/
+/*  WebUserFirstUserShowPin                                              */
+/*                                                                       */
+/*  S-041: print the setup PIN banner on the serial console WITHOUT     */
+/*  rotating the code. Called at the end of the boot sequence and by    */
+/*  the console reprint key - so the PIN is also visible when the       */
+/*  terminal was connected too late for the boot log.                   */
+/*                                                                       */
+/*  In    : pReason (banner line)                                        */
+/*  Out   : none                                                         */
+/*  Return: none                                                         */
+/*************************************************************************/
+void WebUserFirstUserShowPin (const char *pReason)
+{
+   if ((1 == nMustInitDB) && (0 != UserSetupPin[0]))
+   {
+      PrintSetupPin(pReason);
+   }
+
+} /* WebUserFirstUserShowPin */
 
 /*************************************************************************/
 /*  WebUserFirstUserSet                                                  */
@@ -639,10 +898,50 @@ void WebUserFirstUserSet (char *pPassword)
 
          /* Update UserDB */
          UserDBWrite();
+
+         /*
+          * S-041: the setup PIN is not needed anymore - wipe the RAM
+          * copy; a second setup attempt in the same boot fails closed.
+          */
+         memset(UserSetupPin, 0x00, sizeof(UserSetupPin));
       }
    }
 
 } /* WebUserFirstUserSet */
+
+/*
+ * S-134: fixed dummy salt for the constant-time login paths below.
+ * Not a secret - its only purpose is to make the unknown-username
+ * path pay the same hash cost as the existing-username paths, so
+ * the login response time cannot enumerate usernames.
+ */
+static const uint8_t DummySalt[SALT_SIZE] =
+{
+   0x53, 0x2D, 0x31, 0x33, 0x34, 0x2D, 0x44, 0x55
+};
+
+/*************************************************************************/
+/*  WebUserDummyHash                                                     */
+/*                                                                       */
+/*  S-134: timing equalizer for the login dispatch. WebUserIsValid()     */
+/*  decides the login mode before any password work, so an unknown      */
+/*  username never reaches WebUserCheckUserPassword(). This function     */
+/*  pays the same salted-hash cost for that case (fixed dummy salt,     */
+/*  not a secret).                                                       */
+/*                                                                       */
+/*  In    : pPassword                                                    */
+/*  Out   : none                                                         */
+/*  Return: none                                                         */
+/*************************************************************************/
+void WebUserDummyHash (char *pPassword)
+{
+   uint8_t Hash[HASH_SIZE];
+
+   (void)CreateHashBySalt(DummySalt, pPassword, strlen(pPassword), Hash);
+
+   /* The result is never used - wipe it before the frame ends */
+   memset(Hash, 0x00, sizeof(Hash));
+} /* WebUserDummyHash */
 
 /*************************************************************************/
 /*  WebUserCheckUserPassword                                             */
@@ -657,6 +956,7 @@ int WebUserCheckUserPassword (char *pUser, char *pPassword, uint32_t *pPermissio
 {
    int           nValid = -1;
    int           nIndex;
+   int           nMatch = 0;   /* S-134: a name matched the DB */
    static uint8_t Hash[HASH_SIZE];
 
    /* Check parameters */
@@ -670,37 +970,55 @@ int WebUserCheckUserPassword (char *pUser, char *pPassword, uint32_t *pPermissio
          /* Check if user match with our "database" */
          if (0 == strcasecmp(UserDB.User[nIndex].User, pUser))
          {
-            /* Check If TOTP is disabled, must be disabled */
-            if (0 == (USER_MODE_TOTP & UserDB.User[nIndex].Mode))
-            {
-               /* Create hash from password */
-               if (0 != CreateHashBySalt(UserDB.User[nIndex].Salt, pPassword, strlen(pPassword), Hash))
-               {
-                  /* Hash error, the login must fail */
-                  nValid = -1;
-                  break;
-               }
+            nMatch = 1;
 
-               /* Check "password" */
-               if (0 == memcmp(UserDB.User[nIndex].PassHash, Hash, HASH_SIZE))
+            /*
+             * S-134: the hash cost is paid on EVERY name match,
+             * regardless of the login mode - a TOTP-enabled user
+             * must not be distinguishable from a normal user via
+             * the login response time.
+             */
+            if (0 == CreateHashBySalt(UserDB.User[nIndex].Salt, pPassword, strlen(pPassword), Hash))
+            {
+               /* Check If TOTP is disabled, must be disabled */
+               if (0 == (USER_MODE_TOTP & UserDB.User[nIndex].Mode))
                {
-                  nValid       = nIndex;
-                  *pPermission = UserDB.User[nIndex].dPermission;
+                  /* Check "password" */
+                  if (0 == memcmp(UserDB.User[nIndex].PassHash, Hash, HASH_SIZE))
+                  {
+                     nValid       = nIndex;
+                     *pPermission = UserDB.User[nIndex].dPermission;
+                  }
+                  else
+                  {
+                     /* Wrong password */
+                     nValid = -1;
+                  }
                }
                else
                {
-                  /* Wrong password */
+                  /* Error, TOTP is enabled, must used WebUserCheckUserPasswordTOTP instead */
                   nValid = -1;
                }
             }
             else
             {
-               /* Error, TOTP is enabled, must used WebUserCheckUserPasswordTOTP instead */
+               /* Hash error, the login must fail */
                nValid = -1;
             }
             break;
          } /* end if (0 == strcasecmp(UserDB.User[nIndex].User, pUser)) */
       } /* end for(nIndex = 0; nIndex < USER_CNT; nIndex++) */
+
+      /*
+       * S-134: no name matched - pay the same hash cost on the
+       * unknown-username path (fixed dummy salt), so the login
+       * response time cannot enumerate usernames.
+       */
+      if (0 == nMatch)
+      {
+         (void)CreateHashBySalt(DummySalt, pPassword, strlen(pPassword), Hash);
+      }
    } /* end if ( (pUser != NULL) && (pPassword != NULL) && (pPermission != NULL) ) */
 
    return(nValid);
@@ -719,6 +1037,7 @@ int WebUserCheckUserPasswordTOTP (char *pUser, char *pPassword, uint32_t *pPermi
 {
    int           nValid = -1;
    int           nIndex;
+   int           nMatch = 0;   /* S-134: a name matched the DB */
    uint32_t      dValue;
    static uint8_t Hash[HASH_SIZE];
 
@@ -733,56 +1052,74 @@ int WebUserCheckUserPasswordTOTP (char *pUser, char *pPassword, uint32_t *pPermi
          /* Check if user match with our "database" */
          if (0 == strcasecmp(UserDB.User[nIndex].User, pUser))
          {
-            /* Check If TOTP is enabled. must be enabled */
-            if (USER_MODE_TOTP & UserDB.User[nIndex].Mode)
+            nMatch = 1;
+
+            /*
+             * S-134: the hash cost is paid on EVERY name match,
+             * regardless of the login mode - a normal user must not
+             * be distinguishable from a TOTP-enabled user via the
+             * login response time.
+             */
+            if (0 == CreateHashBySalt(UserDB.User[nIndex].Salt, pPassword, strlen(pPassword), Hash))
             {
-               /* Create hash from password */
-               if (0 != CreateHashBySalt(UserDB.User[nIndex].Salt, pPassword, strlen(pPassword), Hash))
+               /* Check If TOTP is enabled. must be enabled */
+               if (USER_MODE_TOTP & UserDB.User[nIndex].Mode)
                {
-                  /* Hash error, the login must fail */
-                  nValid = -1;
-                  break;
-               }
-
-               /* Check user/password */
-               if (0 == memcmp(UserDB.User[nIndex].PassHash, Hash, HASH_SIZE))
-               {
-                  /* User and password are valid, check TOTP now */
-
-                  /* Check actual time */
-                  dValue = CalcTOTPValue(UserDB.User[nIndex].TOTP, TOTP_SIZE, OS_UnixtimeGet());
-                  if (dValue == dCode)
+                  /* Check user/password */
+                  if (0 == memcmp(UserDB.User[nIndex].PassHash, Hash, HASH_SIZE))
                   {
-                     /* Code is valid */
-                     nValid       = nIndex;
-                     *pPermission = UserDB.User[nIndex].dPermission;
-                  }
-                  else
-                  {
-                     /* Ups not valid, check 30 seconds before */
-                     dValue = CalcTOTPValue(UserDB.User[nIndex].TOTP, TOTP_SIZE, OS_UnixtimeGet()-30);
+                     /* User and password are valid, check TOTP now */
+
+                     /* Check actual time */
+                     dValue = CalcTOTPValue(UserDB.User[nIndex].TOTP, TOTP_SIZE, OS_UnixtimeGet());
                      if (dValue == dCode)
                      {
                         /* Code is valid */
                         nValid       = nIndex;
                         *pPermission = UserDB.User[nIndex].dPermission;
                      }
+                     else
+                     {
+                        /* Ups not valid, check 30 seconds before */
+                        dValue = CalcTOTPValue(UserDB.User[nIndex].TOTP, TOTP_SIZE, OS_UnixtimeGet()-30);
+                        if (dValue == dCode)
+                        {
+                           /* Code is valid */
+                           nValid       = nIndex;
+                           *pPermission = UserDB.User[nIndex].dPermission;
+                        }
+                     }
+                  }
+                  else
+                  {
+                     /* Error, wrong password */
+                     nValid = -1;
                   }
                }
                else
                {
-                  /* Error, wrong password */
+                  /* Error, TOTP is disabled, must used WebUserCheckUserPassword instead */
                   nValid = -1;
                }
             }
             else
             {
-               /* Error, TOTP is disabled, must used WebUserCheckUserPassword instead */
+               /* Hash error, the login must fail */
                nValid = -1;
             }
             break;
          } /* end if (0 == strcasecmp(UserDB.User[nIndex].User, pUser)) */
       } /* end for(nIndex = 0; nIndex < USER_CNT; nIndex++) */
+
+      /*
+       * S-134: no name matched - pay the same hash cost on the
+       * unknown-username path (fixed dummy salt), so the login
+       * response time cannot enumerate usernames.
+       */
+      if (0 == nMatch)
+      {
+         (void)CreateHashBySalt(DummySalt, pPassword, strlen(pPassword), Hash);
+      }
    } /* end if ( (pUser != NULL) && (pPassword != NULL) && (pPermission != NULL) ) */
 
    return(nValid);
@@ -909,7 +1246,22 @@ int WebUserIsValid (char *pUser, uint8_t *pMode)
          rc = 0;
          if (pMode != NULL)
          {
-            *pMode = pDBUser->Mode;
+            /*
+             * S-071: report the SEMANTIC login mode only - the enrolment
+             * bookkeeping bit (USER_MODE_TOTP_PENDING) must stay invisible
+             * to the callers, which compare the mode by equality: the
+             * login dispatch would otherwise match neither NORMAL nor
+             * TOTP, skip the password check and report OK without ever
+             * granting the session (lockout after a started enrolment).
+             */
+            if (pDBUser->Mode & USER_MODE_TOTP)
+            {
+               *pMode = USER_MODE_TOTP;
+            }
+            else
+            {
+               *pMode = USER_MODE_NORMAL;
+            }
          }
       }
    }
@@ -1117,7 +1469,8 @@ int WebUserGetTOTPSecretBase32 (char *pUser, char *pBase32, size_t Base32Size)
    user_t *pDBUser = NULL;
 
    /* Check parameters */
-   if ((pUser != NULL) && (pBase32 != NULL) && (Base32Size >= 17))
+   /* S-119: 20 bytes -> 32 base32 characters + terminator (was 17 for the 10-byte secret). */
+   if ((pUser != NULL) && (pBase32 != NULL) && (Base32Size >= 33))
    {
       /* Check if the given user exist */
       pDBUser = CheckDBUser(pUser);
@@ -1126,20 +1479,72 @@ int WebUserGetTOTPSecretBase32 (char *pUser, char *pBase32, size_t Base32Size)
          /* Check If TOTP is not enabled */
          if (0 == (pDBUser->Mode & USER_MODE_TOTP))
          {
-            /* Not enabled, create TOTP secret */
+            /*
+             * S-071: this is the explicit enrolment action. The seed is
+             * generated ONCE here, persisted immediately and served in
+             * THIS response only - never again on a page view. A repeat
+             * call regenerates deliberately (the previous seed is dead
+             * then). The page view reads the state via
+             * WebUserTOTPPendingState() instead.
+             */
             CreateTOTP(pDBUser->TOTP);
+            pDBUser->Mode |= USER_MODE_TOTP_PENDING;
+            UserDBWrite();
+            dTOTPPendingStart[(pDBUser - UserDB.User)] = OS_UnixtimeGet();
+
             CalcTOTPSecretBase32(pDBUser->TOTP, TOTP_SIZE, pBase32, Base32Size);
+            /* S-035: report success. */
+            rc = 0;
          }
          else
          {
             /* TOTP is already enabled */
             snprintf(pBase32, Base32Size, "ISALREADYENABLED");
+            /* S-035: a return code distinct from success and error. */
+            rc = 1;
          }
       }
    }
 
    return(rc);
 } /* WebUserGetTOTPSecretBase32 */
+
+/*************************************************************************/
+/*  WebUserTOTPPendingState                                              */
+/*                                                                       */
+/*  S-071: the enrolment state for the page view - no seed is served     */
+/*  here. 0 = no pending enrolment, 1 = pending and fresh,              */
+/*  2 = pending but stale (expired or after a reboot).                   */
+/*                                                                       */
+/*  In    : pUser                                                        */
+/*  Out   : none                                                         */
+/*  Return: see above                                                    */
+/*************************************************************************/
+int WebUserTOTPPendingState (char *pUser)
+{
+   int      rc = 0;
+   user_t *pDBUser = NULL;
+   uint32_t dStart;
+
+   pDBUser = CheckDBUser(pUser);
+   if ((pDBUser != NULL) && (0 == (pDBUser->Mode & USER_MODE_TOTP)))
+   {
+      if (pDBUser->Mode & USER_MODE_TOTP_PENDING)
+      {
+         dStart = dTOTPPendingStart[(pDBUser - UserDB.User)];
+         if ((dStart != 0) && ((OS_UnixtimeGet() - dStart) <= TOTP_PENDING_TTL_SEC))
+         {
+            rc = 1;
+         }
+         else
+         {
+            rc = 2;
+         }
+      }
+   }
+
+   return(rc);
+} /* WebUserTOTPPendingState */
 
 /*************************************************************************/
 /*  WebUserTOTPEnable                                                    */
@@ -1166,17 +1571,29 @@ int WebUserTOTPEnable (char *pUser, uint32_t dValueIn)
          /* Check If TOTP is not enabled */
          if (0 == (pDBUser->Mode & USER_MODE_TOTP))
          {
-            uint32_t dUnixtime = OS_UnixtimeGet();
-
-            dValue = CalcTOTPValue(pDBUser->TOTP, TOTP_SIZE, dUnixtime);
-            if (dValue == dValueIn)
+            /*
+             * S-071: enable only against a seed that was served by the
+             * explicit enrolment action (PENDING is set there and the
+             * seed is persisted). Without an enrolment there is no seed
+             * an authenticator could have scanned. An enrolment also
+             * survives a reboot: the enable verifies against the
+             * persisted seed.
+             */
+            if (pDBUser->Mode & USER_MODE_TOTP_PENDING)
             {
-               /* Enable, code is valid */
-               rc = 0;
+               uint32_t dUnixtime = OS_UnixtimeGet();
 
-               /* Update user info and DB */
-               pDBUser->Mode = USER_MODE_TOTP;
-               UserDBWrite();
+               dValue = CalcTOTPValue(pDBUser->TOTP, TOTP_SIZE, dUnixtime);
+               if (dValue == dValueIn)
+               {
+                  /* Enable, code is valid */
+                  rc = 0;
+
+                  /* Update user info and DB */
+                  pDBUser->Mode = USER_MODE_TOTP;
+                  dTOTPPendingStart[(pDBUser - UserDB.User)] = 0;
+                  UserDBWrite();
+               }
             }
          }
          else
@@ -1226,7 +1643,7 @@ int WebUserTOTPDisable (char *pUser, char *pPassword)
 
                /* Update user info and DB */
                memset(pDBUser->TOTP, 0x00, TOTP_SIZE);
-               pDBUser->Mode &= ~USER_MODE_TOTP;
+               pDBUser->Mode = USER_MODE_NORMAL;               /* S-071: also clears a pending enrolment */
                UserDBWrite();
             }
          }

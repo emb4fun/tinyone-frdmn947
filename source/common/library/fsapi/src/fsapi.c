@@ -166,9 +166,15 @@ int _open (const char *name, int mode)
    
    OS_RES_LOCK(&Sema);
    
-   /* Find drive */
+   /* Find drive (S-117: stop at the end of the name or the drive
+      separator and terminate Drive unconditionally - a name without
+      a ':' must not run past the NUL or leave Drive unterminated). */
    while (DriveLen < (int)sizeof(Drive) -1)
    {
+      if (*name == 0)
+      {
+         break;
+      }
       if (*name != ':')
       {
          Drive[DriveLen] = *name;
@@ -183,6 +189,7 @@ int _open (const char *name, int mode)
          break;
       }
    }
+   Drive[DriveLen] = 0;   /* S-117: unconditional terminator */
 
    /* Check if a filename is available too */ 
    if (pFilename != NULL)
@@ -249,11 +256,13 @@ int _close (int fd)
    
    OS_RES_LOCK(&Sema);
 
-   if (fd < MAX_OPEN_FILES)
+   if ((fd >= 0) && (fd < MAX_OPEN_FILES))
    {
       pFS    = FileDescList[fd].pFS;
       Handle = (int)(FileDescList[fd].pHandle);
-      if ((pFS->Close != NULL) && (Handle != 0))
+      /* S-117: guard the slot (unused slot has pFS == NULL) before
+         dereferencing the file system vtable. */
+      if ((pFS != NULL) && (pFS->Close != NULL) && (Handle != 0))
       {
          Result = pFS->Close(Handle);
          FileDescList[fd].pFS     = NULL;
@@ -283,11 +292,13 @@ int _read (int fd, void *buffer, size_t count)
    
    OS_RES_LOCK(&Sema);
 
-   if (fd < MAX_OPEN_FILES)
+   if ((fd >= 0) && (fd < MAX_OPEN_FILES))
    {
       pFS    = FileDescList[fd].pFS;
       Handle = (int)(FileDescList[fd].pHandle);
-      if ((pFS->Read != NULL) && (Handle != 0))
+      /* S-117: guard the slot (unused slot has pFS == NULL) before
+         dereferencing the file system vtable. */
+      if ((pFS != NULL) && (pFS->Read != NULL) && (Handle != 0))
       {
          BytesRead = pFS->Read(Handle, buffer, count);
       }
@@ -315,11 +326,13 @@ int _write (int fd, const void *buffer, size_t count)
    
    OS_RES_LOCK(&Sema);
 
-   if (fd < MAX_OPEN_FILES)
+   if ((fd >= 0) && (fd < MAX_OPEN_FILES))
    {
       pFS    = FileDescList[fd].pFS;
       Handle = (int)(FileDescList[fd].pHandle);
-      if ((pFS->Write != NULL) && (Handle != 0))
+      /* S-117: guard the slot (unused slot has pFS == NULL) before
+         dereferencing the file system vtable. */
+      if ((pFS != NULL) && (pFS->Write != NULL) && (Handle != 0))
       {
          BytesWritten = pFS->Write(Handle, buffer, count);
       }
@@ -347,11 +360,13 @@ int _seek (int fd, long offset, int origin)
 
    OS_RES_LOCK(&Sema);
 
-   if (fd < MAX_OPEN_FILES)
+   if ((fd >= 0) && (fd < MAX_OPEN_FILES))
    {
       pFS    = FileDescList[fd].pFS;
       Handle = (int)(FileDescList[fd].pHandle);
-      if ((pFS->Seek != NULL) && (Handle != 0))
+      /* S-117: guard the slot (unused slot has pFS == NULL) before
+         dereferencing the file system vtable. */
+      if ((pFS != NULL) && (pFS->Seek != NULL) && (Handle != 0))
       {
          Result = pFS->Seek(Handle, offset, origin);
       }
@@ -379,11 +394,13 @@ int _fstat (int fd, struct _stat *stat)
 
    OS_RES_LOCK(&Sema);
 
-   if (fd < MAX_OPEN_FILES)
+   if ((fd >= 0) && (fd < MAX_OPEN_FILES))
    {
       pFS    = FileDescList[fd].pFS;
       Handle = (int)(FileDescList[fd].pHandle);
-      if ((pFS->Stat != NULL) && (Handle != 0))
+      /* S-117: guard the slot (unused slot has pFS == NULL) before
+         dereferencing the file system vtable. */
+      if ((pFS != NULL) && (pFS->Stat != NULL) && (Handle != 0))
       {
          Result = pFS->Stat(Handle, stat);
       }
@@ -411,11 +428,13 @@ long _filelength (int fd)
 
    OS_RES_LOCK(&Sema);
 
-   if (fd < MAX_OPEN_FILES)
+   if ((fd >= 0) && (fd < MAX_OPEN_FILES))
    {
       pFS    = FileDescList[fd].pFS;
       Handle = (int)(FileDescList[fd].pHandle);
-      if ((pFS->Filelength != NULL) && (Handle != 0))
+      /* S-117: guard the slot (unused slot has pFS == NULL) before
+         dereferencing the file system vtable. */
+      if ((pFS != NULL) && (pFS->Filelength != NULL) && (Handle != 0))
       {
          Size = pFS->Filelength(Handle);
       }

@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2020-2025 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2020 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Based on an example from Freescale and NXP.
@@ -962,6 +962,16 @@ static void enet_read_frame (struct ethernetif *ethernetif, uint8_t *data, uint3
 } /* enet_read_frame */
 
 
+/*
+ * S-139: the multi-pbuf receive path used to copy the received frame through
+ * a fixed 1518-byte buffer on the RX task stack with p->tot_len as the copy
+ * length - bounded only by the descriptor-ring capacity, not by the buffer.
+ * The buffer is static now (the RX path is single-instance, not reentrant)
+ * and the copy length is clamped to sizeof() - the class is closed in
+ * software, independent of the ENET hardware frame limit.
+ */
+static uint8_t s_RxFrameBuffer[ENET_FRAME_MAX_FRAMELEN];
+
 /**
  * Should allocate a pbuf and transfer the bytes of the incoming
  * packet from the interface into the pbuf.
@@ -1023,10 +1033,13 @@ static struct pbuf *low_level_input (struct netif *netif, uint8_t *ptpHeaderOffs
          }
          else    /* Multi-chain buffer.*/
          {
-            uint8_t data_tmp[ENET_FRAME_MAX_FRAMELEN];
+            uint8_t *data_tmp = s_RxFrameBuffer; /* S-139: static, not on the task stack */
             uint32_t data_tmp_len = 0;
 
-            enet_read_frame(ethernetif, data_tmp, p->tot_len, &timestamp);
+             /* S-139: clamp the copy to the buffer size - the ENET hardware
+              * default (MAX-FL 1518, no giant frames) currently bounds live
+              * frames, but the code does not rely on it anymore. */
+             enet_read_frame(ethernetif, data_tmp, MIN(p->tot_len, sizeof(s_RxFrameBuffer)), &timestamp);
 
             /* We iterate over the pbuf chain until we have read the entire
              * packet into the pbuf. */

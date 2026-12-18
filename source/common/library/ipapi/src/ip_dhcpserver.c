@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2018-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2018 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without
@@ -64,7 +64,7 @@
 /*  All Structures and Common Constants                                  */
 /*=======================================================================*/
 
-#define PERMISSION_ADMIN      0xFFFFFFFF
+#define PERMISSION_ADMIN      CGI_PERM_ADMIN  /* S-065: shared mask (mod_cgi_func.h) */
 
 #define DHCP_OPTION_SYSL      7     /* Syslog */
 
@@ -583,6 +583,14 @@ static int cgi_dhcps_set (HTTPD_SESSION *hs)
          HttpSendRedirection(hs, 303, "/403.htm", NULL);
       }
    }
+   else
+   {
+      /* S-138: an incomplete request (missing redirect target) used to
+         return without any response; the connection then idled until
+         the keep-alive timeout closed it (~7.5 s, live-measured on
+         the MCX target). Explicit 400 like the S-103 change_pass fix. */
+      HttpSendError(hs, 400);
+   }
 
    xfree(pRedir);
 
@@ -612,8 +620,8 @@ static const SSI_EXT_LIST_ENTRY SSIList[] =
  */
 static const CGI_LIST_ENTRY CGIList[] =
 {
-   { "cgi-bin/dhcps_table.cgi",  cgi_dhcps_table },
-   { "cgi-bin/dhcps_set.cgi",    cgi_dhcps_set   },
+   { "cgi-bin/dhcps_table.cgi",  cgi_dhcps_table, CGI_PERM_ANY_SESSION },
+   { "cgi-bin/dhcps_set.cgi",    cgi_dhcps_set,   CGI_PERM_ADMIN       },
 
    {NULL, NULL}
 };

@@ -47,6 +47,8 @@
 #include "tcts.h"
 #include "ipweb.h"
 #include "xmem.h"
+#include "lwip/api.h"
+#include "lwip/priv/sockets_priv.h"
 
 #if (_IP_WEB_SID_SUPPORT >= 1)
 
@@ -88,7 +90,6 @@
 
 #define SID_START                "sid="
 #define SID_LEN                  32
-#define SID_NONCE_LEN            16
 #define SID_COOKIE_SIZE          90
 
 #define SID_LIST_CNT             8
@@ -99,9 +100,9 @@ typedef struct _sid_
    uint32_t dIPAddr;
    uint32_t dLastAccessTimeSec;
    int      nAccessGranted;
+   int      nSetupAllowed;                 /* S-041: session passed the first-user console PIN gate */
    uint32_t dPermission;
    char      StrSID[SID_LEN+1];           /* Add 1 for zero termination */    
-   char      StrNonce[SID_NONCE_LEN+1];   /* Add 1 for zero termination */
 } sid_t;
 
 /*=======================================================================*/
@@ -114,9 +115,21 @@ typedef struct _sid_
 
 static sid_t  SIDList[SID_LIST_CNT];
 
-static int      nLoginErrorCnt         = 0;
-static int      nLoginBlocked          = 0;
-static uint32_t dLoginBlockedStartTime = 0;
+/*
+ * S-009: per-IP login lockout table. The old global counter
+ * (3 failures -> 60 s block for everyone) let any LAN host lock
+ * out the admin; the block is now tracked per source IP.
+ */
+#define IP_LOCK_LIST_CNT   8
+
+typedef struct _ip_lock_
+{
+   uint32_t dIPAddr;            /* 0 = entry free */
+   uint32_t dErrorCnt;
+   uint32_t dBlockStartTime;    /* seconds, 0 = not blocked */
+} ip_lock_t;
+
+static ip_lock_t IPLockList[IP_LOCK_LIST_CNT];
 
 /*=======================================================================*/
 /*  Definition of all local Procedures                                   */
@@ -186,49 +199,188 @@ static sid_t *FindSIDEntry (uint32_t dIPAddr, int *pIndex)
       }
    }
 
+   /*
+    * S-142: no free entry - evict instead of returning NULL. The 8-entry
+    * table used to refuse new sessions until one aged out (up to the idle
+    * timeout), a pre-auth login lockout for new visitors once 8 source IPs
+    * hold live sessions. Eviction order: the oldest ANONYMOUS entry first
+    * (its owner just gets a fresh session on the next contact), then the
+    * entry with the oldest last-access time. CreateSID regenerates the
+    * returned entry in place.
+    */
+   if (NULL == pSIDEntry)
+   {
+      sid_t *pAnon   = NULL;
+      sid_t *pOldest = NULL;
+
+      for (nIndex = 0; nIndex < SID_LIST_CNT; nIndex++)
+      {
+         if (0 == SIDList[nIndex].nAccessGranted)
+         {
+            if ((NULL == pAnon) ||
+                OS_TEST_TIMEOUT(pAnon->dLastAccessTimeSec, SIDList[nIndex].dLastAccessTimeSec, 1))
+            {
+               pAnon = &SIDList[nIndex];
+            }
+         }
+
+         if ((NULL == pOldest) ||
+             OS_TEST_TIMEOUT(pOldest->dLastAccessTimeSec, SIDList[nIndex].dLastAccessTimeSec, 1))
+         {
+            pOldest = &SIDList[nIndex];
+         }
+      }
+
+      pSIDEntry = (pAnon != NULL) ? pAnon : pOldest;
+
+      if (pSIDEntry != NULL)
+      {
+         *pIndex = (int)(pSIDEntry - &SIDList[0]);
+      }
+   }
+
    return(pSIDEntry);
 } /* FindSIDEntry */
+
+/*************************************************************************/
+/*  IPLockGet                                                            */
+/*                                                                       */
+/*  S-009: find the per-IP lockout entry; take a free one or evict the  */
+/*  oldest block if the table is full.                                   */
+/*                                                                       */
+/*  In    : dIPAddr                                                      */
+/*  Out   : none                                                         */
+/*  Return: pEntry / NULL if the address is invalid                      */
+/*************************************************************************/
+static ip_lock_t *IPLockGet (uint32_t dIPAddr)
+{
+   ip_lock_t *pEntry;
+   ip_lock_t *pFree   = NULL;
+   ip_lock_t *pOldest = NULL;
+   int        nIndex;
+
+   if (0 == dIPAddr)
+   {
+      return(NULL);
+   }
+
+   for (nIndex = 0; nIndex < IP_LOCK_LIST_CNT; nIndex++)
+   {
+      pEntry = &IPLockList[nIndex];
+
+      if (dIPAddr == pEntry->dIPAddr)
+      {
+         return(pEntry);
+      }
+
+      if (0 == pEntry->dIPAddr)
+      {
+         if (NULL == pFree)
+         {
+            pFree = pEntry;
+         }
+      }
+      else if ((NULL == pOldest) || (pEntry->dBlockStartTime < pOldest->dBlockStartTime))
+      {
+         pOldest = pEntry;
+      }
+   }
+
+   /* Not in the table: take a free entry or evict the oldest block. */
+   pEntry = pFree;
+   if (NULL == pEntry)
+   {
+      pEntry = pOldest;
+   }
+   if (NULL != pEntry)
+   {
+      pEntry->dIPAddr         = dIPAddr;
+      pEntry->dErrorCnt       = 0;
+      pEntry->dBlockStartTime = 0;
+   }
+
+   return(pEntry);
+} /* IPLockGet */
+
+/*************************************************************************/
+/*  IPLockBlocked                                                        */
+/*                                                                       */
+/*  S-009: is the entry blocked and is the block still active? The       */
+/*  timeout is evaluated here so a client which only posts to the CGI    */
+/*  does not stay blocked forever (see S-042).                           */
+/*                                                                       */
+/*  In    : pEntry                                                       */
+/*  Out   : none                                                         */
+/*  Return: 1 = blocked / 0 = not blocked                                */
+/*************************************************************************/
+static int IPLockBlocked (ip_lock_t *pEntry)
+{
+   int nBlocked = 0;
+
+   if ((NULL != pEntry) && (pEntry->dErrorCnt >= _LOGIN_ERROR_CNT_MAX))
+   {
+      if (OS_TEST_TIMEOUT(OS_TimeGetSeconds(), pEntry->dBlockStartTime, _LOGIN_TIMEOUT_SEC))
+      {
+         /* Block expired, lift it */
+         pEntry->dErrorCnt       = 0;
+         pEntry->dBlockStartTime = 0;
+      }
+      else
+      {
+         nBlocked = 1;
+      }
+   }
+
+   return(nBlocked);
+} /* IPLockBlocked */
 
 /*************************************************************************/
 /*  CheckUserPassword                                                    */
 /*                                                                       */
 /*  Check if User/Password is valid.                                     */
 /*                                                                       */
-/*  In    : pSIDEntry, pUser, pPassword, pPermission                     */
+/*  In    : dIPAddr, pUser, pPassword, pPermission                        */
 /*  Out   : pPermission                                                  */
 /*  Return: -1 == invalid / all other = valid                            */
 /*************************************************************************/
-static int CheckUserPassword (char *pUser, char *pPassword, uint32_t *pPermission)
+static int CheckUserPassword (uint32_t dIPAddr, char *pUser, char *pPassword, uint32_t *pPermission)
 {
-   int nValid;
-   
+   int        nValid;
+   ip_lock_t *pLock;
+
    /* Check for valid user/password combination */
    nValid = WebUserCheckUserPassword(pUser, pPassword, pPermission);
-   
-   /* In case of an error increase the error counter */   
-   if ((-1 == nValid) && (0 == nLoginBlocked) && (nLoginErrorCnt < _LOGIN_ERROR_CNT_MAX))
+
+   /*
+    * S-009: the error counter and the block are per source IP -
+    * the old global counter let any LAN host lock out the admin.
+    */
+   pLock = IPLockGet(dIPAddr);
+
+   /* In case of an error increase the error counter */
+   if ((-1 == nValid) && (NULL != pLock) && (pLock->dErrorCnt < _LOGIN_ERROR_CNT_MAX))
    {
-      nLoginErrorCnt++;
-      if (_LOGIN_ERROR_CNT_MAX == nLoginErrorCnt)
+      pLock->dErrorCnt++;
+      if (_LOGIN_ERROR_CNT_MAX == pLock->dErrorCnt)
       {
          /* To many login error, block login for the next _LOGIN_TIMEOUT_SEC */
-         nLoginBlocked = 1;
-         dLoginBlockedStartTime = OS_TimeGetSeconds();
+         pLock->dBlockStartTime = OS_TimeGetSeconds();
       }
    }
-   
-   /* For security, if login is blocked, invalidate the result again */
-   if (1 == nLoginBlocked)
+
+   /* For security, if login is blocked for this IP, invalidate the result again */
+   if (1 == IPLockBlocked(pLock))
    {
       nValid = -1;
    }
-   
+
    /* If no login error, clear error count */
-   if (nValid != -1)
+   if ((NULL != pLock) && (nValid != -1))
    {
-      nLoginErrorCnt = 0;
+      pLock->dErrorCnt       = 0;
+      pLock->dBlockStartTime = 0;
    }
-   
+
    return(nValid);
 } /* CheckUserPassword */
 
@@ -237,41 +389,48 @@ static int CheckUserPassword (char *pUser, char *pPassword, uint32_t *pPermissio
 /*                                                                       */
 /*  Check if User/Password/Code is valid.                                */
 /*                                                                       */
-/*  In    : pSIDEntry, pUser, pPassword, pPermission, dCode              */
+/*  In    : dIPAddr, pUser, pPassword, pPermission, dCode                */
 /*  Out   : pPermission                                                  */
 /*  Return: -1 == invalid / all other = valid                            */
 /*************************************************************************/
-static int CheckUserPasswordTOTP (char *pUser, char *pPassword, uint32_t *pPermission, uint32_t dCode)
+static int CheckUserPasswordTOTP (uint32_t dIPAddr, char *pUser, char *pPassword, uint32_t *pPermission, uint32_t dCode)
 {
-   int nValid;
-   
+   int        nValid;
+   ip_lock_t *pLock;
+
    /* Check for valid user/password combination */
    nValid = WebUserCheckUserPasswordTOTP(pUser, pPassword, pPermission, dCode);
-   
-   /* In case of an error increase the error counter */   
-   if ((-1 == nValid) && (0 == nLoginBlocked) && (nLoginErrorCnt < _LOGIN_ERROR_CNT_MAX))
+
+   /*
+    * S-009: the error counter and the block are per source IP -
+    * the old global counter let any LAN host lock out the admin.
+    */
+   pLock = IPLockGet(dIPAddr);
+
+   /* In case of an error increase the error counter */
+   if ((-1 == nValid) && (NULL != pLock) && (pLock->dErrorCnt < _LOGIN_ERROR_CNT_MAX))
    {
-      nLoginErrorCnt++;
-      if (_LOGIN_ERROR_CNT_MAX == nLoginErrorCnt)
+      pLock->dErrorCnt++;
+      if (_LOGIN_ERROR_CNT_MAX == pLock->dErrorCnt)
       {
          /* To many login error, block login for the next _LOGIN_TIMEOUT_SEC */
-         nLoginBlocked = 1;
-         dLoginBlockedStartTime = OS_TimeGetSeconds();
+         pLock->dBlockStartTime = OS_TimeGetSeconds();
       }
    }
-   
-   /* For security, if login is blocked, invalidate the result again */
-   if (1 == nLoginBlocked)
+
+   /* For security, if login is blocked for this IP, invalidate the result again */
+   if (1 == IPLockBlocked(pLock))
    {
       nValid = -1;
    }
-   
+
    /* If no login error, clear error count */
-   if (nValid != -1)
+   if ((NULL != pLock) && (nValid != -1))
    {
-      nLoginErrorCnt = 0;
+      pLock->dErrorCnt       = 0;
+      pLock->dBlockStartTime = 0;
    }
-   
+
    return(nValid);
 } /* CheckUserPasswordTOTP */
 
@@ -290,7 +449,7 @@ static char *CreateSID (uint32_t dIPAddr)
    sid_t        *pSIDEntry;
    int           nIndex;
    char           Hex[3];
-   static uint8_t Nonce[(SID_LEN/2)];
+   uint8_t        Nonce[(SID_LEN/2)];   /* S-120: was function-static - all web client tasks shared the buffer and concurrent logins raced on it */
    
    pSIDEntry = FindSIDEntry(dIPAddr, &nIndex);
    if (pSIDEntry != NULL)
@@ -303,6 +462,7 @@ static char *CreateSID (uint32_t dIPAddr)
       pSIDEntry->dIPAddr            = dIPAddr;
       pSIDEntry->dLastAccessTimeSec = OS_TimeGetSeconds();
       pSIDEntry->nAccessGranted     = 0;
+      pSIDEntry->nSetupAllowed      = 0;   /* S-041: new session, PIN gate not passed */
 
       /* Save index in the first 2 digits */
       sprintf(pSIDEntry->StrSID, "%02X", nIndex);
@@ -359,7 +519,7 @@ char *WebSidParseCookie (char *pCookie)
       {
          pStart += strlen(SID_START);
       
-         pSessionID = xcalloc(XM_ID_WEB, 1, SID_LEN+1);         
+         pSessionID = xcalloc(XM_ID_WEB, 1, SID_LEN+1);
          if (pSessionID != NULL)
          {
             /*
@@ -381,6 +541,50 @@ char *WebSidParseCookie (char *pCookie)
 } /* WebSidParseCookie */
 
 /*************************************************************************/
+/*  WebSidCookieAttr                                                     */
+/*                                                                       */
+/*  Build the cookie attribute string for the given session connection:  */
+/*  "; HttpOnly; SameSite=Lax; Path=/" plus "; Secure" on a TLS          */
+/*  connection (S-113). Used by WebSidCreateCookie() and by the logout   */
+/*  clearing-cookie path, so both share one attribute constructor        */
+/*  (S-121).                                                             */
+/*                                                                       */
+/*  In    : hs, pAttr, Size                                              */
+/*  Out   : pAttr                                                        */
+/*  Return: none                                                         */
+/*************************************************************************/
+void WebSidCookieAttr (HTTPD_SESSION *hs, char *pAttr, size_t Size)
+{
+   int is_ssl = 0;
+
+   /*
+    * S-113: the cookie is marked Secure when it is issued on a TLS
+    * connection, so a browser never returns the session id over plain
+    * HTTP (downgrade protection, together with the HSTS fix in
+    * responses.c). A session issued on a cleartext connection (TLS
+    * init failed, see S-028) stays usable in that degraded mode.
+    * Same per-connection check as HttpSendStreamHeaderTop() (S-037).
+    */
+   if (1 == IP_WEBS_IsRunnungSSL())
+   {
+      struct lwip_sock *pSock = lwip_socket_dbg_get_socket(hs->s_stream->strm_csock);
+      if ((pSock != NULL) && (pSock->conn != NULL) && (pSock->conn->ssl != NULL))
+      {
+         is_ssl = 1;
+      }
+   }
+
+   if (1 == is_ssl)
+   {
+      snprintf(pAttr, Size, "; HttpOnly; SameSite=Lax; Path=/; Secure");
+   }
+   else
+   {
+      snprintf(pAttr, Size, "; HttpOnly; SameSite=Lax; Path=/");
+   }
+} /* WebSidCookieAttr */
+
+/*************************************************************************/
 /*  WebSidCreateCookie                                                   */
 /*                                                                       */
 /*  Create a cookie for the given session.                               */
@@ -393,6 +597,7 @@ char *WebSidCreateCookie (HTTPD_SESSION *hs)
 {
    char    *pCookie;
    char    *pSessionID;
+   char     Attr[48];
    uint32_t dSrcIP;
    
    /* Get source IP address */   
@@ -404,8 +609,10 @@ char *WebSidCreateCookie (HTTPD_SESSION *hs)
       pSessionID = CreateSID(dSrcIP);
       if (pSessionID != NULL)
       {
-         snprintf(pCookie, SID_COOKIE_SIZE, "%s%s; HttpOnly; SameSite=Lax; Path=/",
-                  SID_START, pSessionID);
+         /* S-113/S-121: one shared attribute constructor, Secure on TLS. */
+         WebSidCookieAttr(hs, Attr, sizeof(Attr));
+         snprintf(pCookie, SID_COOKIE_SIZE, "%s%s%s",
+                  SID_START, pSessionID, Attr);
       }
       else
       {
@@ -416,45 +623,6 @@ char *WebSidCreateCookie (HTTPD_SESSION *hs)
 
    return(pCookie);
 } /* WebSidCreateCookie */
-
-/*************************************************************************/
-/*  WebSidCreateNonce                                                    */
-/*                                                                       */
-/*  Create a NONCE for the given session.                                */
-/*                                                                       */
-/*  In    : hs                                                           */
-/*  Out   : none                                                         */
-/*  Return: pNonce                                                       */
-/*************************************************************************/
-char *WebSidCreateNonce (HTTPD_SESSION *hs)
-{
-   char        *pNonce = NULL;
-   int          nIndex;
-   int          nSIDEntry;
-   sid_t       *pSIDEntry;
-   uint8_t       Nonce[(SID_NONCE_LEN/2)];   
-   char          Hex[3];
-   HTTP_REQUEST *req = &hs->s_req;
-
-   /* Check first if the SID is valid */
-   nSIDEntry = WebSidCheck(hs, req->req_sid, WEB_SID_HTTP); 
-   if (nSIDEntry != -1)   
-   {
-      pSIDEntry = &SIDList[nSIDEntry];
-
-      tal_CPURngHardwarePoll(Nonce, sizeof(Nonce));
-
-      pSIDEntry->StrNonce[0] = 0;
-      for(nIndex = 0; nIndex < (SID_NONCE_LEN/2); nIndex++)
-      {
-         sprintf(Hex, "%02X", Nonce[nIndex]);
-         strcat(pSIDEntry->StrNonce, Hex);
-      }
-      pNonce = pSIDEntry->StrNonce;
-   }
-
-   return(pNonce);
-} /* WebSidCreateNonce */
 
 /*************************************************************************/
 /*  WebSidCheck                                                          */
@@ -598,7 +766,7 @@ int WebSidCheckUserPass (HTTPD_SESSION *hs, char *pUser, char *pPass)
       pSIDEntry = &SIDList[nSIDEntry];
    
       /* Check if User and Password are valid */
-      nUserPassValid = CheckUserPassword(pUser, pPass, &dPermission);
+      nUserPassValid = CheckUserPassword(hs->s_stream->strm_caddr.sin_addr.s_addr, pUser, pPass, &dPermission);
       if (nUserPassValid != -1)
       {
          nValid = 1;
@@ -643,7 +811,7 @@ int WebSidCheckUserPassTOTP (HTTPD_SESSION *hs, char *pUser, char *pPass, uint32
       pSIDEntry = &SIDList[nSIDEntry];
    
       /* Check if User and Password are valid */
-      nUserPassValid = CheckUserPasswordTOTP(pUser, pPass, &dPermission, dCode);
+      nUserPassValid = CheckUserPasswordTOTP(hs->s_stream->strm_caddr.sin_addr.s_addr, pUser, pPass, &dPermission, dCode);
       if (nUserPassValid != -1)
       {
          nValid = 1;
@@ -784,17 +952,90 @@ int WebSidSetNewPass (HTTPD_SESSION *hs, char *pPassUser, char *pPassNew)
 } /* WebSidSetNewPass */
 
 /*************************************************************************/
+/*  WebSidSetupAllow                                                     */
+/*                                                                       */
+/*  S-041: mark the session as allowed to run the first-user setup -     */
+/*  called after the console setup PIN was verified. The flag is RAM     */
+/*  only, bound to the session id and its IP, and it dies with the       */
+/*  session entry or with the next reboot.                               */
+/*                                                                       */
+/*  In    : hs                                                           */
+/*  Out   : none                                                         */
+/*  Return: 0 = OK / -1 = no valid session                               */
+/*************************************************************************/
+int WebSidSetupAllow (HTTPD_SESSION *hs)
+{
+   int nRC = -1;
+   int nSIDEntry;
+
+   nSIDEntry = WebSidCheck(hs, hs->s_req.req_sid, WEB_SID_CGI);
+   if (nSIDEntry != -1)
+   {
+      SIDList[nSIDEntry].nSetupAllowed = 1;
+      nRC = 0;
+   }
+
+   return(nRC);
+} /* WebSidSetupAllow */
+
+/*************************************************************************/
+/*  WebSidSetupAllowed                                                   */
+/*                                                                       */
+/*  S-041: has this session passed the console PIN gate of the          */
+/*  first-user setup?                                                    */
+/*                                                                       */
+/*  In    : hs                                                           */
+/*  Out   : none                                                         */
+/*  Return: 1 = allowed / 0 = not allowed                               */
+/*************************************************************************/
+int WebSidSetupAllowed (HTTPD_SESSION *hs)
+{
+   int nAllowed = 0;
+   int nSIDEntry;
+
+   if ((hs != NULL) && (hs->s_req.req_sid != NULL))
+   {
+      nSIDEntry = WebSidCheck(hs, hs->s_req.req_sid, WEB_SID_CGI);
+      if ((nSIDEntry != -1) && (1 == SIDList[nSIDEntry].nSetupAllowed))
+      {
+         nAllowed = 1;
+      }
+   }
+
+   return(nAllowed);
+} /* WebSidSetupAllowed */
+
+/*************************************************************************/
 /*  WebSidLoginInit                                                      */
 /*                                                                       */
 /*  Return the info if login must be initialize.                         */
 /*                                                                       */
-/*  In    : none                                                         */
+/*  In    : hs                                                           */
 /*  Out   : none                                                         */
-/*  Return: 1 = must be init / 0 = not init needed                       */
+/*  Return: 0 = not init needed                                          */
+/*         -1 = first-user setup active, PIN gate NOT passed yet         */
+/*          1 = first-user setup active, PIN gate passed by this session */
 /*************************************************************************/
-int WebSidLoginInit (void)
+int WebSidLoginInit (HTTPD_SESSION *hs)
 {
-   return( WebUserIsFirstUser() );
+   /*
+    * S-041: the INIT state is reported per session. Without a passed
+    * console PIN gate every session sees -1 and gets the PIN form;
+    * after the verified PIN the session sees 1 and gets the setup
+    * form.
+    */
+   if (0 == WebUserIsFirstUser())
+   {
+      return(0);
+   }
+
+#if (_IP_WEBS_IGNORE_USER_BIN_CHECK >= 1)
+   /* S-041 escape hatch: the PIN gate is compiled out - every session
+    * in the INIT mode goes straight to the password setup form. */
+   return(1);
+#else
+   return(WebSidSetupAllowed(hs) ? 1 : -1);
+#endif
 } /* WebSidLoginInit */
 
 /*************************************************************************/
@@ -817,8 +1058,25 @@ int WebSidLoginInitSet (HTTPD_SESSION *hs, char *pNewPass)
       nSIDEntry = WebSidCheck(hs, hs->s_req.req_sid, FALSE);
       if (nSIDEntry != -1)
       {
+         /*
+          * S-041: the first-user password can only be installed from a
+          * session which has passed the console PIN gate before
+          * (WebSidSetupAllow, set from the set_pin.cgi path). A raw
+          * POST without the gate fails here, the network-only attacker
+          * cannot complete the first-user setup.
+          */
+#if (_IP_WEBS_IGNORE_USER_BIN_CHECK >= 1)
+         /* S-041 escape hatch: without the PIN gate every valid
+          * session may install the first-user password. */
          nValid = 0;
          WebUserFirstUserSet(pNewPass);
+#else
+         if (1 == SIDList[nSIDEntry].nSetupAllowed)
+         {
+            nValid = 0;
+            WebUserFirstUserSet(pNewPass);
+         }
+#endif
       }
    }      
 
@@ -828,31 +1086,30 @@ int WebSidLoginInitSet (HTTPD_SESSION *hs, char *pNewPass)
 /*************************************************************************/
 /*  WebSidLoginBlocked                                                   */
 /*                                                                       */
-/*  Return the info if the login is blocked.                             */
+/*  Return the info if the login is blocked for the client IP.           */
 /*                                                                       */
-/*  In    : none                                                         */
+/*  In    : hs                                                           */
 /*  Out   : none                                                         */
 /*  Return: 1 = blocked / 0 = not blocked                                */
 /*************************************************************************/
-int WebSidLoginBlocked (void)
+int WebSidLoginBlocked (HTTPD_SESSION *hs)
 {
+   ip_lock_t *pLock = NULL;
+
    /*
-    * Evaluate the timeout here too. Otherwise the block would only
-    * be lifted when the SSI variable sys_login_blocked_time is
+    * S-009: the block state is per source IP (the global counter is
+    * gone). Evaluate the timeout here too. Otherwise the block would
+    * only be lifted when the SSI variable sys_login_blocked_time is
     * evaluated, which only happens when login.htm is served. A
     * client which only posts to login.cgi would stay blocked
     * forever, see S-042 in security-review-findings.md.
     */
-   if (1 == nLoginBlocked)
+   if ((hs != NULL) && (hs->s_stream != NULL))
    {
-      if (OS_TEST_TIMEOUT(OS_TimeGetSeconds(), dLoginBlockedStartTime, _LOGIN_TIMEOUT_SEC))
-      {
-         nLoginBlocked  = 0;
-         nLoginErrorCnt = 0;
-      }
+      pLock = IPLockGet(hs->s_stream->strm_caddr.sin_addr.s_addr);
    }
 
-   return(nLoginBlocked);
+   return(IPLockBlocked(pLock));
 } /* WebSidLoginBlocked */
 
 /*************************************************************************/
@@ -860,27 +1117,26 @@ int WebSidLoginBlocked (void)
 /*                                                                       */
 /*  Return the bloked timeout in seconds.                                */
 /*                                                                       */
-/*  In    : none                                                         */
+/*  In    : hs                                                           */
 /*  Out   : none                                                         */
 /*  Return: nBlockedTime                                                 */
 /*************************************************************************/
-uint32_t WebSidLoginBlockedTime (void)
+uint32_t WebSidLoginBlockedTime (HTTPD_SESSION *hs)
 {
-   uint32_t dBlockedTime = 0;
+   uint32_t   dBlockedTime = 0;
+   ip_lock_t *pLock = NULL;
 
-   if (1 == nLoginBlocked)
+   /* S-009: the remaining block time is per source IP. */
+   if ((hs != NULL) && (hs->s_stream != NULL))
    {
-      if (OS_TEST_TIMEOUT(OS_TimeGetSeconds(), dLoginBlockedStartTime, _LOGIN_TIMEOUT_SEC))
-      {
-         nLoginBlocked  = 0;
-         nLoginErrorCnt = 0;
-      }
-      else
-      {
-         dBlockedTime = _LOGIN_TIMEOUT_SEC - (OS_TimeGetSeconds() - dLoginBlockedStartTime);
-      }
+      pLock = IPLockGet(hs->s_stream->strm_caddr.sin_addr.s_addr);
    }
-   
+
+   if ((NULL != pLock) && (1 == IPLockBlocked(pLock)))
+   {
+      dBlockedTime = _LOGIN_TIMEOUT_SEC - (OS_TimeGetSeconds() - pLock->dBlockStartTime);
+   }
+
    return(dBlockedTime);
 } /* WebSidLoginBlockedTime */
 
@@ -949,34 +1205,46 @@ uint32_t WebSidLogoutTime (HTTPD_SESSION *hs)
 /*************************************************************************/
 /*  WebSidErrorCntSet                                                    */
 /*                                                                       */
-/*  Change the error counter.                                            */
+/*  Change the error counter for the client IP.                           */
 /*                                                                       */
-/*  In    : nError                                                       */
+/*  In    : hs, nError                                                   */
 /*  Out   : none                                                         */
 /*  Return: none                                                         */
 /*************************************************************************/
-void WebSidErrorCntSet (int nError)
+void WebSidErrorCntSet (HTTPD_SESSION *hs, int nError)
 {
+   ip_lock_t *pLock = NULL;
+
+   /* S-009: the error counter is per source IP (the global counter is gone). */
+   if ((hs != NULL) && (hs->s_stream != NULL))
+   {
+      pLock = IPLockGet(hs->s_stream->strm_caddr.sin_addr.s_addr);
+   }
+
+   if (NULL == pLock)
+   {
+      return;
+   }
+
    /* If no error, clear error count */
    if (0 == nError)
    {
-      nLoginErrorCnt = 0;
+      pLock->dErrorCnt       = 0;
+      pLock->dBlockStartTime = 0;
    }
    else
    {
-      /* In case of an error increase the error counter */   
-      if ((0 == nLoginBlocked) && (nLoginErrorCnt < _LOGIN_ERROR_CNT_MAX))
+      /* In case of an error increase the error counter */
+      if (pLock->dErrorCnt < _LOGIN_ERROR_CNT_MAX)
       {
-         nLoginErrorCnt++;
-         if (_LOGIN_ERROR_CNT_MAX == nLoginErrorCnt)
+         pLock->dErrorCnt++;
+         if (_LOGIN_ERROR_CNT_MAX == pLock->dErrorCnt)
          {
             /* To many login error, block login for the next _LOGIN_TIMEOUT_SEC */
-            nLoginBlocked = 1;
-            dLoginBlockedStartTime = OS_TimeGetSeconds();
+            pLock->dBlockStartTime = OS_TimeGetSeconds();
          }
       }
-   }      
-
+   }
 } /* WebSidErrorCntSet */
 
 #endif /* (_IP_WEB_SID_SUPPORT >= 1) */

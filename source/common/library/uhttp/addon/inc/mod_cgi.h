@@ -40,6 +40,7 @@
 *  Includes
 **************************************************************************/
 #include <pro/uhttp/mediatypes.h>
+#include <pro/uhttp/modules/mod_cgi_func.h>
 
 /**************************************************************************
 *  Global Definitions
@@ -49,6 +50,7 @@ typedef struct _cgi_list_entry_
 {
    const char *Var;
    int        (*pFunc)(HTTPD_SESSION *hs);
+   uint32_t   dPermission;  /* S-065: required permission tier/mask */
 } CGI_LIST_ENTRY;
 
 /**************************************************************************

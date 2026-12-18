@@ -1,7 +1,7 @@
 /**************************************************************************
 *  This file is part of the TAL project (Tiny Abstraction Layer)
 *
-*  Copyright (c) 2013-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2013 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without 
@@ -159,7 +159,12 @@ typedef struct _tal_com_object_time_
 *  Macro Definitions
 **************************************************************************/
 
-#define tal_COMIsOpen(_a)  (_a)->bIsOpen
+/*
+ * S-090: NULL-tolerant - a COM port handle that was never opened (or
+ * whose open failed) reads as "not open" instead of crashing the
+ * caller through the macro's bare dereference.
+ */
+#define tal_COMIsOpen(_a)  (((_a) != NULL) ? (_a)->bIsOpen : 0)
 
 /**************************************************************************
 *  Functions Definitions

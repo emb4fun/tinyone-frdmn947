@@ -70,6 +70,30 @@ unsigned long xrand (void);
 #define LWIP_RAND()  xrand() 
 
 /*
+ * S-084: TCP initial sequence numbers follow RFC 6528 - a hash over
+ * the four-tuple plus a per-boot secret from the hardware RNG
+ * (tcp_isn_hook in ipstack.c), instead of lwIP's process-wide tick
+ * counter. The declaration uses void* and the fixed-width C types
+ * because neither ip_addr_t nor the lwIP types (u16_t/u32_t) are
+ * defined at this point of the option headers; u32_t is a uint32_t
+ * typedef, so the declaration matches the definition.
+ */
+#include <stdint.h>
+uint32_t tcp_isn_hook (const void *local_ip, uint16_t local_port, const void *remote_ip, uint16_t remote_port);
+#define LWIP_HOOK_TCP_ISN tcp_isn_hook
+
+/*
+ * S-086: the IP-fragment reassembly queue is bounded explicitly.
+ * The lwIP default (10 pbufs, roughly 15 KB heap worst case with
+ * MEMP_MEM_MALLOC) is pinned here on purpose and documented: a
+ * crafted-fragment flood can hold at most this many pbufs in the
+ * queue, the IP_REASS_MAXAGE timer (15 s) ages silent fragments
+ * out. Reassembly stays enabled - legitimate fragments can occur
+ * on a LAN.
+ */
+#define IP_REASS_MAX_PBUFS              10
+
+/*
  * DHCP, and IGMP should be supported
  */
 #define LWIP_DHCP                   1
@@ -341,9 +365,9 @@ extern void  lwip_free(void *ptr);
 
 //#define LWIP_DEBUG
 #define LWIP_DBG_MIN_LEVEL          LWIP_DBG_LEVEL_ALL 
-#define LWIP_DBG_TYPES_ON           LWIP_DBG_ON 
-#define MEM_DEBUG                   LWIP_DBG_ON
-#define MEMP_DEBUG                  LWIP_DBG_ON
+#define LWIP_DBG_TYPES_ON           LWIP_DBG_OFF   /* S-107: the debug type mask is closed too (owner review 12.12.2026) - even an uncommented LWIP_DEBUG prints nothing; bench debugging = LWIP_DEBUG + this mask + the wanted module flag, every flip deliberate */
+#define MEM_DEBUG                   LWIP_DBG_OFF   /* S-107: disarmed (was ON, one uncomment of LWIP_DEBUG away from console traffic) */
+#define MEMP_DEBUG                  LWIP_DBG_OFF   /* S-107: disarmed (was ON, one uncomment of LWIP_DEBUG away from console traffic) */
 //#define PBUF_DEBUG                  LWIP_DBG_ON
 //#define TCP_DEBUG                   LWIP_DBG_ON
 //#define IGMP_DEBUG                  LWIP_DBG_ON

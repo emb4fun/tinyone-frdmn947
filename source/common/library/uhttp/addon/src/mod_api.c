@@ -182,8 +182,13 @@ int __attribute__((weak)) APICheckBearer (char *req_auth)
 {
    (void)req_auth;
 
-   /* Only an empty function */
-   return(0);
+   /*
+    * S-040: default-deny. This weak stub is what links when no real
+    * bearer check exists - it must reject, not accept. Enabling
+    * _IP_WEB_API_SUPPORT without a strong definition now fails safe
+    * instead of opening the API without authentication.
+    */
+   return(-1);
 } /* APICheckBearer */
 
 /*=======================================================================*/

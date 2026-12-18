@@ -1,33 +1,33 @@
 /**************************************************************************
-*  Copyright (c) 2014-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2014 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
-*  Redistribution and use in source and binary forms, with or without 
-*  modification, are permitted provided that the following conditions 
+*  Redistribution and use in source and binary forms, with or without
+*  modification, are permitted provided that the following conditions
 *  are met:
-*  
-*  1. Redistributions of source code must retain the above copyright 
+*
+*  1. Redistributions of source code must retain the above copyright
 *     notice, this list of conditions and the following disclaimer.
 *
 *  2. Redistributions in binary form must reproduce the above copyright
-*     notice, this list of conditions and the following disclaimer in the 
+*     notice, this list of conditions and the following disclaimer in the
 *     documentation and/or other materials provided with the distribution.
 *
-*  3. Neither the name of the author nor the names of its contributors may 
-*     be used to endorse or promote products derived from this software 
+*  3. Neither the name of the author nor the names of its contributors may
+*     be used to endorse or promote products derived from this software
 *     without specific prior written permission.
 *
-*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS 
-*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT 
-*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS 
-*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL 
-*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, 
-*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
-*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS 
-*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED 
-*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, 
-*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF 
-*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
+*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 *  SUCH DAMAGE.
 *
 ***************************************************************************
@@ -71,7 +71,7 @@ void dhcp_set_clientid (uint8_t *id, uint8_t len);
 /*  Definition of all local Data                                         */
 /*=======================================================================*/
 
-static int DhcpInUse[2] = {0,0}; 
+static int DhcpInUse[ETH_MAX_IFACE] = {0};
 
 static ip_dhcp_callback_t DhcpCallback[ETH_MAX_IFACE];
 
@@ -94,15 +94,19 @@ void _IP_DHCP_CallbackBound (void *p)
 {
    uint8_t       i;
    struct netif *netif = (struct netif *)p;
-   
+
    for(i=0; i<ETH_MAX_IFACE; i++)
    {
       if (netif == IP_IF_NetIfGet(i))
       {
-         DhcpCallback[i]();
+         /* S-092: the callback may not be registered in this window. */
+         if (DhcpCallback[i] != NULL)
+         {
+            DhcpCallback[i]();
+         }
          break;
       }
-   } 
+   }
 
 } /* _IP_DHCP_CallbackBound */
 
@@ -121,9 +125,10 @@ void dhcp_set_ntp_servers(struct netif *netif, u8_t num_servers, const ip4_addr_
 {
    int     Iface;
    uint8_t Index;
-   
+
    Iface = netif->num;
-   if (Iface > ETH_MAX_IFACE)
+   /* S-092: an index of exactly ETH_MAX_IFACE is out of range too. */
+   if (Iface >= ETH_MAX_IFACE)
    {
       /* Error, protect array */
       Iface = 0;
@@ -158,11 +163,11 @@ void IP_DHCP_Start (uint8_t iface)
    char          name[] = "enx";
 
    if (iface < ETH_MAX_IFACE)
-   {   
+   {
       if (0 == DhcpInUse[iface])
       {
          name[2] = 0x30 + iface; /*lint !e734*/
-      
+
          netif = netif_find(name);
          if (netif != NULL)
          {
@@ -173,10 +178,10 @@ void IP_DHCP_Start (uint8_t iface)
 
             /* Start DHCP */
             netifapi_dhcp_start(netif);
-         }   
-      }   
+         }
+      }
    }
-         
+
 } /* IP_DHCP_Start */
 
 /*************************************************************************/
@@ -199,31 +204,31 @@ void IP_DHCP_Stop (uint8_t iface)
    (void)iface;
 
    if (iface < ETH_MAX_IFACE)
-   {   
+   {
       if (1 == DhcpInUse[iface])
       {
          name[2] = 0x30 + iface; /*lint !e734*/
-      
+
          netif = netif_find(name);
          if (netif != NULL)
          {
             DhcpInUse[iface]    = 0;
             DhcpCallback[iface] = NULL;
             netifapi_dhcp_stop(netif);
-         
+
             OS_TimeDly(100);
-         
+
             /* Set startup values */
             IP_IF_StartupValuesGet(0, &ipaddr, &netmask, &gw);
-            netif_set_addr(netif, ip_2_ip4(&ipaddr), ip_2_ip4(&netmask), ip_2_ip4(&gw));         
-         
+            netif_set_addr(netif, ip_2_ip4(&ipaddr), ip_2_ip4(&netmask), ip_2_ip4(&gw));
+
             ip_2_ip4(&ipaddr)->addr = 0;
-            dns_setserver(0, &ipaddr); 
-            dns_setserver(1, &ipaddr); 
-         }   
+            dns_setserver(0, &ipaddr);
+            dns_setserver(1, &ipaddr);
+         }
       }
    }
-         
+
 } /* IP_DHCP_Stop */
 
 /*************************************************************************/
@@ -236,10 +241,10 @@ void IP_DHCP_Stop (uint8_t iface)
 int IP_DHCP_IsStarted (uint8_t iface)
 {
    int IsStarted = 0;
-   
+
    if (iface < ETH_MAX_IFACE)
    {
-      IsStarted = DhcpInUse[iface];   
+      IsStarted = DhcpInUse[iface];
    }
 
    return(IsStarted);
@@ -266,15 +271,19 @@ uint32_t IP_DHCP_ServerGet (uint8_t iface)
       if (1 == DhcpInUse[iface])
       {
          name[2] = 0x30 + iface; /*lint !e734*/
-      
+
          netif = netif_find(name);
          if (netif != NULL)
          {
             dhcp = netif_dhcp_data(netif);
-            addr = ip_2_ip4(&dhcp->server_ip_addr)->addr;
+            /* S-092: the DHCP data may be gone in a stop window. */
+            if (dhcp != NULL)
+            {
+               addr = ip_2_ip4(&dhcp->server_ip_addr)->addr;
+            }
          }
       }
-   }      
+   }
 
    return( ntohl(addr) );
 } /* IP_DHCP_ServerGet */
@@ -291,8 +300,8 @@ void IP_DHCP_CallbackSet (uint8_t iface, ip_dhcp_callback_t callback)
    if (iface < ETH_MAX_IFACE)
    {
       DhcpCallback[iface] = callback;
-   }   
-   
+   }
+
 } /* IP_DHCP_CallbackSet */
 
 /*************************************************************************/
@@ -314,7 +323,7 @@ uint32_t IP_DHCP_NTPServerGet (uint8_t iface)
       {
          addr = NTPServerList[iface][0];
       }
-   }      
+   }
 
    return(addr);
 } /* IP_DHCP_NTPServerGet */
@@ -332,7 +341,7 @@ void IP_DHCP_TimeoutSet (uint8_t iface, uint32_t timeout_msec)
 {
    (void)iface;
    dhcp_set_timeout(timeout_msec);
-   
+
 } /* IP_DHCP_TimeoutSet */
 
 /*************************************************************************/
@@ -349,17 +358,17 @@ void IP_DHCP_ClientIDSet (uint8_t iface, uint8_t *id, uint8_t len)
    if ((iface < ETH_MAX_IFACE) && (id != NULL) && (len != 0))
    {
       dhcp_set_clientid(id, len);
-   }      
+   }
 
 } /* IP_DHCP_ClientIDSet */
 
 #else
 
 
-int IP_DHCP_IsStarted (int uint8_t iface)
+int IP_DHCP_IsStarted (uint8_t iface)
 {
    (void)iface;
-    
+
    return(0);
 } /* IP_DHCP_IsStarted */
 

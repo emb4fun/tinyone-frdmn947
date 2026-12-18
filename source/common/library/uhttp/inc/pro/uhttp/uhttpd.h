@@ -382,6 +382,7 @@ extern const char *HttpArgValueSub(const char *str, const char *name, int *len);
  * \param sp Pointer to the stream's information structure.
  */
 void HttpdClientHandler(HTTP_STREAM *sp);
+void TlsErrorPageHandler(HTTP_STREAM *sp);
 void TlsRedirHandler(HTTP_STREAM *sp);
 
 /*@}*/

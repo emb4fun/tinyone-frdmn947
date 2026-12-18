@@ -1,33 +1,33 @@
 /**************************************************************************
-*  Copyright (c) 2014-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2014 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
-*  Redistribution and use in source and binary forms, with or without 
-*  modification, are permitted provided that the following conditions 
+*  Redistribution and use in source and binary forms, with or without
+*  modification, are permitted provided that the following conditions
 *  are met:
-*  
-*  1. Redistributions of source code must retain the above copyright 
+*
+*  1. Redistributions of source code must retain the above copyright
 *     notice, this list of conditions and the following disclaimer.
 *
 *  2. Redistributions in binary form must reproduce the above copyright
-*     notice, this list of conditions and the following disclaimer in the 
+*     notice, this list of conditions and the following disclaimer in the
 *     documentation and/or other materials provided with the distribution.
 *
-*  3. Neither the name of the author nor the names of its contributors may 
-*     be used to endorse or promote products derived from this software 
+*  3. Neither the name of the author nor the names of its contributors may
+*     be used to endorse or promote products derived from this software
 *     without specific prior written permission.
 *
-*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS 
-*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT 
-*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS 
-*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL 
-*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, 
-*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
-*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS 
-*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED 
-*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, 
-*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF 
-*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
+*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 *  SUCH DAMAGE.
 *
 ***************************************************************************
@@ -36,6 +36,9 @@
 *  08.02.2014  mifi  First Version, reference is RFC3164.
 *  07.02.2015  mifi  Added include of "tal.h".
 *  06.06.2020  mifi  Rename API.
+*  13.12.2026  revw  S-101 fix: clamp the vsnprintf would-be length in both
+*                    send paths, scrub embedded control characters, honor
+*                    the documented IP_SYSL_Output return contract.
 **************************************************************************/
 #define __IP_SYSLOG_C__
 
@@ -82,13 +85,37 @@ static char NULL_TAG[] = "null";
 
 static char NameOfMonth[12][4] =
 {
-   "Jan", "Feb", "Mar", "Apr", "May", "Jun", 
+   "Jan", "Feb", "Mar", "Apr", "May", "Jun",
    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 };
 
 /*=======================================================================*/
 /*  Definition of all local Procedures                                   */
 /*=======================================================================*/
+
+/*************************************************************************/
+/*  ScrubControlChars                                                    */
+/*                                                                       */
+/*  S-101: replace embedded control characters with spaces so that no    */
+/*  caller-supplied string can inject additional syslog lines (log       */
+/*  injection) or corrupt the RFC3164 frame.                             */
+/*                                                                       */
+/*  In    : buffer, size                                                 */
+/*  Out   : none                                                         */
+/*  Return: none                                                         */
+/*************************************************************************/
+static void ScrubControlChars (char *Buffer, int Size)
+{
+   int i;
+
+   for (i = 0; i < Size; i++)
+   {
+      if ((uint8_t)Buffer[i] < 0x20)
+      {
+         Buffer[i] = ' ';
+      }
+   }
+} /* ScrubControlChars */
 
 /*************************************************************************/
 /*  SendData                                                             */
@@ -102,7 +129,7 @@ static char NameOfMonth[12][4] =
 static void SendData (char *Buffer, int Size)
 {
    struct sockaddr_in Dest;
-   
+
    Dest.sin_family      = AF_INET;
    Dest.sin_port        = htons(SYSLOG_PORT);
    Dest.sin_addr.s_addr = SyslogServer;
@@ -127,7 +154,7 @@ static void SendData (char *Buffer, int Size)
 void IP_SYSL_ServerSet (uint8_t iface, uint32_t addr)
 {
    (void)iface;
-   
+
    /* Store syslog server info */
    SyslogServer = htonl(addr);
 
@@ -138,7 +165,7 @@ void IP_SYSL_ServerSet (uint8_t iface, uint32_t addr)
 
       OS_RES_CREATE(&SyslogSema);
    }
-   
+
    /* Check if we have already a socket */
    if (SOCKET_ERROR == SyslogSock)
    {
@@ -151,14 +178,14 @@ void IP_SYSL_ServerSet (uint8_t iface, uint32_t addr)
       closesocket(SyslogSock);
       SyslogSock = socket(AF_INET, SOCK_DGRAM, 0);
    }
-   
+
    /* Check for valid hostname */
    if (0 == Hostname[0])
    {
       /* No hostname was set use IP address instead */
       htoa(IP_IF_AddrGet(0), Hostname, sizeof(Hostname));
-   }   
-   
+   }
+
 } /* IP_SYSL_ServerSet */
 
 /*************************************************************************/
@@ -173,7 +200,7 @@ void IP_SYSL_ServerSet (uint8_t iface, uint32_t addr)
 uint32_t IP_SYSL_ServerGet (uint8_t iface)
 {
    (void)iface;
-   
+
    return(ntohl(SyslogServer));
 } /* IP_SYSL_ServerGet */
 
@@ -213,22 +240,29 @@ int IP_SYSL_Printf (uint8_t iface, const char *fmt, ...)
    va_list ap;
 
    (void)iface;
-   
+
    /* Check if syslog server is available */
    if (SyslogServer != 0)
    {
       OS_RES_LOCK(&SyslogSema);
-   
+
       /* Build priority */
       pri = SYSL_PRIORITY(SYSL_SEV_INFO, SYSL_FAC_USER);
       i = sprintf(SyslogBuffer, "<%d>", pri);
-   
+
       /* Build message */
       va_start(ap, fmt);
       n = vsnprintf(&SyslogBuffer[i], sizeof(SyslogBuffer)-i, fmt, ap) + i;
       va_end(ap);
 
-      /* Remove \r and \n from the end of the string */      
+      /* S-101: vsnprintf returns the would-be length on truncation (the
+       * S-090 class) - the send size must never pass the buffer end. */
+      if (n > (int)sizeof(SyslogBuffer))
+      {
+         n = (int)sizeof(SyslogBuffer);
+      }
+
+      /* Remove \r and \n from the end of the string */
       while (n > 0)
       {
          if ((SyslogBuffer[n-1] == '\r') ||
@@ -242,12 +276,16 @@ int IP_SYSL_Printf (uint8_t iface, const char *fmt, ...)
             break;
          }
       }
-      
+
+      /* S-101: scrub embedded control characters - a caller-supplied string
+       * must never inject additional syslog lines (log injection). */
+      ScrubControlChars(SyslogBuffer, n);
+
       SendData(SyslogBuffer, n);
-      
+
       OS_RES_FREE(&SyslogSema);
-   } /* end if (SyslogServer != 0) */      
-   
+   } /* end if (SyslogServer != 0) */
+
    return(n);
 } /* IP_SYSL_Printf */
 
@@ -269,50 +307,72 @@ int IP_SYSL_Output (uint8_t iface, uint8_t priority, char *tag, char *fmt, ...)
    uint32_t  Unixtime;
 
    (void)iface;
-   
+
    /* Check if syslog server is available */
    if (SyslogServer != 0)
    {
       OS_RES_LOCK(&SyslogSema);
-      
+
       /* Get UTC */
       Unixtime  = OS_UnixtimeGet();
-      
+
       /* Adjust by timezone */
       Unixtime += OS_TimezoneSecGet();
-      
+
       /* Get local time */
       gmtime_r((time_t*)&Unixtime, &tm);
-      
+
       /* Build priority */
       p = snprintf(SyslogBuffer, sizeof(SyslogBuffer), "<%d>", priority);
-      
+
       /* Build date and time */
-      dt = snprintf(&SyslogBuffer[p], sizeof(SyslogBuffer)-p, 
+      dt = snprintf(&SyslogBuffer[p], sizeof(SyslogBuffer)-p,
                     "%s %2d %02d:%02d:%02d ", NameOfMonth[tm.tm_mon], tm.tm_mday,
                     tm.tm_hour, tm.tm_min, tm.tm_sec);
 
       /* Build hostname */
       h = snprintf(&SyslogBuffer[p+dt], sizeof(SyslogBuffer)-p-dt, "%s ", Hostname);
-      
+
       /* Build tag */
       if (NULL == tag)
       {
          tag = NULL_TAG;
-      }   
+      }
       t = snprintf(&SyslogBuffer[p+dt+h], sizeof(SyslogBuffer)-p-dt-h, "%s: ", tag);
-      
+
+      /* S-101: the tag is caller-supplied and unbounded - clamp it to the
+       * space which was really written, so neither the pointer arithmetic
+       * nor the size argument of the message vsnprintf can underflow
+       * (negative size, QFN01-053). */
+      if (t > (int)(sizeof(SyslogBuffer)-p-dt-h-1))
+      {
+         t = (int)(sizeof(SyslogBuffer)-p-dt-h-1);
+      }
+
       /* Build message */
       va_start(ap, fmt);
       m = vsnprintf(&SyslogBuffer[p+dt+h+t], sizeof(SyslogBuffer)-p-dt-h-t, fmt, ap);
       va_end(ap);
-      
+
+      /* S-101: clamp the would-be length to the space which was really
+       * available (the S-090 class) - the send must stay inside the buffer. */
+      if (m > (int)(sizeof(SyslogBuffer)-p-dt-h-t))
+      {
+         m = (int)(sizeof(SyslogBuffer)-p-dt-h-t);
+      }
+
       n = p+dt+h+t+m;
+
+      /* S-101: scrub embedded control characters - a caller-supplied string
+       * must never inject additional syslog lines (log injection). */
+      ScrubControlChars(SyslogBuffer, n);
+
       SendData(SyslogBuffer, n);
+      rc = 0;
 
       OS_RES_FREE(&SyslogSema);
-   } /* end if (SyslogServer != 0) */      
-   
+   } /* end if (SyslogServer != 0) */
+
    return(rc);
 } /* IP_SYSL_Output */
 
@@ -326,4 +386,8 @@ uint32_t IP_SYSL_ServerGet (uint8_t iface)
 } /* IP_SYSL_ServerGet */
 
 #endif /* (IP_DEFAULT_OPT_SYSL >= 1) */
+
 /*** EOF ***/
+
+
+

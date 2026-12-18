@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2020-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2020 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without
@@ -56,6 +56,13 @@
 /*=======================================================================*/
 /*  All Structures and Common Constants                                  */
 /*=======================================================================*/
+
+#if !defined (PROJECT_SUPPORT_IPERF)
+#define _PROJECT_SUPPORT_IPERF   0
+#else
+#define _PROJECT_SUPPORT_IPERF   PROJECT_SUPPORT_IPERF
+#endif
+
 
 #define LED_MODE_WAIT   0
 #define LED_MODE_READY  1
@@ -432,6 +439,11 @@ static void OutputUsageInfo (void)
    term_printf("t: output task info\r\n");
    term_printf("m: output memory info\r\n");
    term_printf("v: output version info\r\n");
+   
+#if (_IP_WEBS_IGNORE_USER_BIN_CHECK == 0)   
+   term_printf("p: output the first-user setup PIN (INIT mode only)\r\n");
+#endif
+   
    term_printf("x: reboot\r\n");
    term_printf("1: output network configuration info\r\n");
 
@@ -588,6 +600,15 @@ static void StartTask (void *p)
    IP_WEBS_Init();        /* Initialize the web server */
    IP_ELCAC_Init();       /* Initialize the ELCA system */
 
+   /*
+    * S-041: first-user setup active - show the boot-bound setup PIN
+    * at the end of the boot log. The PIN is generated inside
+    * IP_WEBS_Init -> WebUserInit, but printed here so the lines are
+    * not lost in the early boot output (owner on-target feedback,
+    * audit item 73); the 'p' console key can re-print them later.
+    */
+   WebUserFirstUserShowPin("Credential store missing or corrupt.");
+
    IP_DHCP_ServerInit();  /* Initialize the DHCP server */
    IP_SNTP_ServerInit();  /* Initialize the SNTP server */
 
@@ -616,7 +637,10 @@ static void StartTask (void *p)
    IP_SNTP_Start();
    IP_SNTP_ServerStart();
 
+#if (_PROJECT_SUPPORT_IPERF >= 1)
+   #warning IPerf must only be used for performance tests
    iperf_Start();       /* Start the IPerf service */
+#endif   
 
    /*
     * Check if the ELCA client must be started
@@ -764,7 +788,71 @@ void term_RxCallback (uint8_t bData)
       }
 #endif
 
+#if (_IP_WEBS_IGNORE_USER_BIN_CHECK == 0)
+      case 'p':
+      {
+         /* S-041: reprint the first-user setup PIN on console request */
+         WebUserFirstUserShowPin("Setup PIN requested on the console.");
+         break;
+      }
+#endif      
+
       /**************************************************/
+
+      case 'y':
+      {
+         /*
+          * S-044 canary verification hook (plan s-044.md, section 9.3):
+          * phase A proves the planted canary reads back 0x5AA5C0DE and
+          * that a clean free passes the check (no false positive);
+          * phase B tramples the canary and frees - MEMFree must then
+          * raise the fatal canary assert (debug: halt for the debugger,
+          * release: immediate reset). Console only, S-091 physical
+          * premise - bench test hook.
+          */
+         uint32_t *pBlock;
+         uint32_t *pHeader;
+         uint32_t *pCanary;
+         uint32_t  dBlockSize;
+
+         /* Phase A: canary intact -> free stays silent */
+         pBlock = xmalloc(XM_ID_HEAP, 64);
+         if (pBlock != NULL)
+         {
+            pHeader    = pBlock - 4;                      /* mem_hdr_t: pNext, dSize, dListID, dObject  */
+            dBlockSize = pHeader[1];                      /* dSize = header + round16(req + 4)          */
+            pCanary    = pHeader + (dBlockSize / 4) - 1; /* the last 4 bytes of the block              */
+
+            term_printf("S-044 A: p=%08lX dSize=%lu canary=%08lX\r\n",
+                        (unsigned long)(uint32_t)pBlock, (unsigned long)dBlockSize,
+                        (unsigned long)*pCanary);
+
+            xfree(pBlock);
+
+            term_printf("S-044 A: clean free OK\r\n");
+
+            /* Phase B: trampled canary -> free must assert */
+            pBlock = xmalloc(XM_ID_HEAP, 64);
+            if (pBlock != NULL)
+            {
+               pHeader    = pBlock - 4;
+               dBlockSize = pHeader[1];
+               pCanary    = pHeader + (dBlockSize / 4) - 1;
+
+               term_printf("S-044 B: p=%08lX canary=%08lX, trampling...\r\n",
+                           (unsigned long)(uint32_t)pBlock, (unsigned long)*pCanary);
+
+               *pCanary = 0xDEADBEEF;  /* the overflow one word past the data end */
+
+               OS_TimeDly(1000);
+
+               xfree(pBlock);          /* -> TAL_ASSERT in MEMFree (S-044) */
+
+               term_printf("S-044 B: canary NOT enforced - broken build!\r\n");
+            }
+         }
+         break;
+      }
 
       default:
       {

@@ -26,6 +26,7 @@
             case -5: msg = "The password does not meet the password policy requirements."; break;
             case -6: msg = "Incorrect reset code. Please try again.";                      break; 
             case -7: msg = "Incorrect password or code entered. Please try again.";        break; 
+            case -9: msg = "Incorrect setup PIN. A new PIN was printed on the terminal, please try again."; break;
             default: msg = "An internal error has occurred: " + err;                       break;
          }   
          return(msg);
@@ -261,7 +262,7 @@
                   document.getElementById("tr2").style.display = "none";
                   document.getElementById("tr3").style.display = "block";
                   document.getElementById("tr3_rc").innerHTML = jdata.code;;
-                  document.getElementById("tr3_user").innerHTML = ResetUser;;
+                  document.getElementById("tr3_user").textContent = ResetUser; /* S-022 */
                }
             } // if ((this.readyState == 4) && (this.status == 200))
          } // end ajax.onreadystatechange
@@ -407,35 +408,100 @@
       }
 
       /**************************************************************/
+      
+      function MySubmitPin()
+      {
+         document.getElementById("pin_err").style.display = "none";
+      
+         /* Check if a "code" is available */
+         if (document.formularpin.code.value === "") return;
+
+         let ajax;
+         let data;
+         let code = document.formularpin.code.value;
+         data = JSON.stringify({ code: code });
+         ajax = GetAjaxObject();
+         ajax.open("POST", "/cgi-bin/set_pin.cgi", true);  
+         ajax.onreadystatechange = function() 
+         {
+            if ((this.readyState == 4) && (this.status == 200))
+            {
+               let jdata = JSON.parse(this.responseText);
+               let err = jdata.err;
+               let msg = jdata.msg;
+
+               /* Check for blocked error */   
+               if (err == -2 )
+               {
+                  /* Login blocked, try again */
+                  window.location.replace('/login.htm');
+               }
+               /* Check for any error */   
+               else if (err != 0)
+               {
+                  /* Show error information */
+                  document.getElementById("pin_msg").innerHTML = Error2Text(err);
+                  document.getElementById("pin_err").style.display = "block";
+               } 
+               else
+               {
+                  /* No error */
+                  window.location.replace('/login.htm');
+               }
+            } // if ((this.readyState == 4) && (this.status == 200))
+         } // end ajax.onreadystatechange
+         ajax.send(data);
+      }
+      
+      
+      /**************************************************************/
     
       function Ready()
       {
          var init    = parseInt('<%sys_login_init%>'); 
          var blocked = parseInt('<%sys_login_blocked%>');
          
-         if (1 == init)
+         if (-1 == init)
          {
-            document.getElementById("tr0").style.display = "block";
-         }
-         else
-         {
+            /* S-041: PIN gate form; a blocked client sees the countdown (tr4),
+               after the block the page reloads back into the PIN form */
             if (isNaN(blocked)) blocked = 1;
             if (0 == blocked)
             {
-               document.getElementById("tr1").style.display = "block";
-               document.getElementById("tr2").style.display = "none";
-               document.getElementById("tr3").style.display = "none";
-               document.getElementById("tr4").style.display = "none";
-               document.getElementById("tr5").style.display = "none";
+               document.getElementById("pin").style.display = "block";
             }
             else
             {
-               document.getElementById("tr1").style.display = "none";
-               document.getElementById("tr2").style.display = "none";
-               document.getElementById("tr3").style.display = "none";
                document.getElementById("tr4").style.display = "block";
-               document.getElementById("tr5").style.display = "none";
                CountDown();
+            }
+         }
+         else
+         {
+            if (1 == init)
+            {
+               document.getElementById("tr0").style.display = "block";
+            }
+            else
+            {
+               if (isNaN(blocked)) blocked = 1;
+               if (0 == blocked)
+               {
+                  document.getElementById("tr1").style.display = "block";
+                  document.getElementById("tr2").style.display = "none";
+                  document.getElementById("tr3").style.display = "none";
+                  document.getElementById("tr4").style.display = "none";
+                  document.getElementById("tr5").style.display = "none";
+               }
+               else
+               {
+                  document.getElementById("tr1").style.display = "none";
+                  document.getElementById("tr2").style.display = "none";
+                  document.getElementById("tr3").style.display = "none";
+                  document.getElementById("tr4").style.display = "block";
+                  document.getElementById("tr5").style.display = "none";
+                  CountDown();
+               }
             }
          }            
       }
@@ -473,7 +539,75 @@
             <p><%sys_shortname%></p>
           </div> 
           <div class="navi3"></div>
+          
+          
+          <!-- table_row #pin -->
+          <div id="pin" style="display:none">
+            <table class="table_row">
+              <tr align="center">
+                <td>
+               
+                  <table class="table_variable">
+                    <thead>
+                      <tr>
+                        <td>&nbsp;</td>
+                        <td>Setup PIN needed</td>
+                        <td>&nbsp;</td>
+                      </tr>                            
+                    </thead>
+                  
+                    <tbody>
+                      <tr>
+                        <td>&nbsp;</td>
+                        <td>
+                        
+                          <div class="content">
+                            <form name="formularpin" method="post" accept-charset="utf-8">
+                           
+                              <p style="text-align:center">
+                                <br><br>Enter the six-digit setup PIN which is displayed on the terminal.
+                              </p>
+                           
+                              <div id="pin_err" style="display:none">
+                                <p style="text-align:center; font-weight:bold">
+                                  <br><br><span id="pin_msg">error</span>
+                                </p>
+                              </div>
+                              
+                              <fieldset>
+                                <br>                            
+                                <label class="normal">Setup PIN</label>
+                                <input class="small" type="text" id="code" name="code" maxlength="6" size="6" onkeydown="if (event.key === 'Enter') { event.preventDefault(); }"/>
+                                <br>
 
+                                <label class="normal">&nbsp;</label>
+                                <button class="play" type="button" name="button1" value="submit" onclick="javascript:MySubmitPin()">
+                                  Submit
+                                </button>
+                              </fieldset>
+                              
+                            </form>
+                          </div>
+                        
+                        </td>
+                        <td>&nbsp;</td>
+                      </tr>
+                    </tbody>
+                  
+                    <tfoot>
+                      <tr>
+                        <td>&nbsp;</td>
+                        <td>&nbsp;</td>
+                        <td>&nbsp;</td>
+                      </tr>                            
+                    </tfoot>                            
+                  </table>
+                </td>
+              </tr>
+            </table>
+          </div>  
+          <!-- table_row #pin --> 
+          
 
           <!-- table_row #0 -->
           <div id="tr0" style="display:none">

@@ -48,6 +48,18 @@
 
 #if (_IP_WEB_SID_SUPPORT == 0)
 
+#if !defined(__DEBUG__)
+/*
+ * S-163: this backend answers every login CGI mode without any
+ * credential check - it is the demo stub for the open-source
+ * example WITHOUT the user database. A release build must never
+ * link it: either set _IP_WEB_SID_SUPPORT to 1 (the user-database
+ * authentication) or build a debug/demo configuration (same
+ * release-gate class as the S-044 canary policy in talmem.c).
+ */
+#error "S-163: the always-accept dummy login backend must not be compiled into a release build (_IP_WEB_SID_SUPPORT == 0)"
+#endif
+
 /*lint -save -e801*/
 
 /*=======================================================================*/
@@ -113,7 +125,7 @@ static void JSONSendError (HTTPD_SESSION *hs, int nError)
 /*************************************************************************/
 static int sys_login_init (HTTPD_SESSION *hs)
 {
-   if (0 == WebSidLoginInit())
+   if (0 == WebSidLoginInit(hs))
    {
       s_printf(hs->s_stream, "0");
    }
@@ -136,7 +148,7 @@ static int sys_login_init (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_login_blocked (HTTPD_SESSION *hs)
 {
-   if (0 == WebSidLoginBlocked())
+   if (0 == WebSidLoginBlocked(hs))
    {
       s_printf(hs->s_stream, "0");
    }
@@ -159,7 +171,7 @@ static int sys_login_blocked (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_login_blocked_time (HTTPD_SESSION *hs)
 {
-   s_printf(hs->s_stream, "%d", WebSidLoginBlockedTime());
+   s_printf(hs->s_stream, "%d", WebSidLoginBlockedTime(hs));
 
    s_flush(hs->s_stream);
 
@@ -189,31 +201,6 @@ static int sys_login_user (HTTPD_SESSION *hs)
    return(0);
 } /* sys_login_user */
 
-/*************************************************************************/
-/*  sys_nonce                                                            */
-/*                                                                       */
-/*  In    : hs                                                           */
-/*  Out   : none                                                         */
-/*  Return: 0 = OK / -1 = ERROR                                          */
-/*************************************************************************/
-static int sys_nonce (HTTPD_SESSION *hs)
-{
-   char *pNonce;
-
-   pNonce = WebSidCreateNonce(hs);
-   if (pNonce != NULL)
-   {
-      s_printf(hs->s_stream, "%s", pNonce);
-   }
-   else
-   {
-      s_printf(hs->s_stream, "00000000");
-   }
-
-   s_flush(hs->s_stream);
-
-   return(0);
-} /* sys_nonce */
 
 /*************************************************************************/
 /*  sys_logout_sec                                                       */
@@ -242,7 +229,6 @@ static const SSI_EXT_LIST_ENTRY SSIList[] =
    { "sys_login_blocked",        sys_login_blocked      },
    { "sys_login_blocked_time",   sys_login_blocked_time },
    { "sys_login_user",           sys_login_user         },
-   { "sys_nonce",                sys_nonce              },
    { "sys_logout_sec",           sys_logout_sec         },
 
    {NULL, NULL}

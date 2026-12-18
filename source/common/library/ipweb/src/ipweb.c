@@ -2,32 +2,32 @@
 *  Copyright (c) 2015 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
-*  Redistribution and use in source and binary forms, with or without 
-*  modification, are permitted provided that the following conditions 
+*  Redistribution and use in source and binary forms, with or without
+*  modification, are permitted provided that the following conditions
 *  are met:
-*  
-*  1. Redistributions of source code must retain the above copyright 
+*
+*  1. Redistributions of source code must retain the above copyright
 *     notice, this list of conditions and the following disclaimer.
 *
 *  2. Redistributions in binary form must reproduce the above copyright
-*     notice, this list of conditions and the following disclaimer in the 
+*     notice, this list of conditions and the following disclaimer in the
 *     documentation and/or other materials provided with the distribution.
 *
-*  3. Neither the name of the author nor the names of its contributors may 
-*     be used to endorse or promote products derived from this software 
+*  3. Neither the name of the author nor the names of its contributors may
+*     be used to endorse or promote products derived from this software
 *     without specific prior written permission.
 *
-*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS 
-*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT 
-*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS 
-*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL 
-*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, 
-*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
-*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS 
-*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED 
-*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, 
-*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF 
-*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
+*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 *  SUCH DAMAGE.
 *
 ***************************************************************************
@@ -49,7 +49,7 @@
 #include "ipstack.h"
 #include "ipweb.h"
 
-#if !defined(IP_WEB_MAX_HTTP_TASKS) 
+#if !defined(IP_WEB_MAX_HTTP_TASKS)
 #define _MAX_WEB_CLIENT_TASKS   4
 #else
 #define _MAX_WEB_CLIENT_TASKS   IP_WEB_MAX_HTTP_TASKS
@@ -65,8 +65,9 @@
 /*  Global                                                               */
 /*=======================================================================*/
 
-int gRedirectHTTPtoHTTPS   = 0;
-uint32_t gWebIdleStartTime = 0;
+int gRedirectHTTPtoHTTPS = 0;
+int gWebsTlsOk = 0;    /* S-028: 1 = TLS confirmed up; 0 = fail-closed (incl. the boot window) */
+uint32_t gWebIdleStartTime    = 0;
 
 /*=======================================================================*/
 /*  Extern                                                               */
@@ -116,7 +117,7 @@ static MEDIA_TYPE_ENTRY mt_defaults[] = {
 #define ROMFS_HTTP_ROOT_PATH  "ROMFS:/htdocs/"
 
 
-typedef struct _CLIENT_THREAD_PARAM 
+typedef struct _CLIENT_THREAD_PARAM
 {
    HTTP_STREAM        *ctp_stream;
    HTTP_CLIENT_HANDLER ctp_handler;
@@ -138,11 +139,11 @@ typedef struct _client_info_
 /*  Definition of all local Data                                         */
 /*=======================================================================*/
 
-/* 
+/*
  * Stack and TCB definition
  */
-#if (_IP_WEB_TLS_ONLY == 0)      
-static OS_STACK (ServerStack, TASK_IP_WEB_SERVER_STK_SIZE); 
+#if (_IP_WEB_TLS_ONLY == 0)
+static OS_STACK (ServerStack, TASK_IP_WEB_SERVER_STK_SIZE);
 static OS_TCB TCBServerTask;
 #endif
 
@@ -150,6 +151,7 @@ static client_info_t       ClientArray[_MAX_WEB_CLIENT_TASKS];
 static uint64_t            ClientStack[_MAX_WEB_CLIENT_TASKS][TASK_IP_WEB_CLIENT_STK_SIZE/8];
 
 static int       nNumThreads = 0;
+static OS_SEMA      ClientSlotSema;   /* S-078: the slot-free semaphore for the accept task */
 static int       nWebsInit    = 0;
 static int       nWebsRunning = 0;
 static uint16_t  wServerPort;
@@ -178,7 +180,7 @@ static void InitDefaults (void)
    {
       ISC_LIST_APPEND(mediaTypeList, &mt_defaults[i], media_link);   /*lint !e717*/
    }
-   
+
 } /* InitDefaults */
 
 /*************************************************************************/
@@ -191,7 +193,7 @@ static void InitDefaults (void)
 static client_info_t *FindFreeClient (void)
 {
    client_info_t *Client = NULL;
-   
+
    for (int i=0; i<_MAX_WEB_CLIENT_TASKS; i++)
    {
       if ( OS_TaskTestStateNotInUsed(&ClientArray[i].TCB) )
@@ -200,7 +202,7 @@ static client_info_t *FindFreeClient (void)
          break;
       }
    }
-   
+
    return(Client);
 } /* FindFreeClient */
 
@@ -218,40 +220,42 @@ static void WebClient (void *p)
 
 #if 1
    (*ctp->ctp_handler)(ctp->ctp_stream);
-#else   
+#else
    uint32_t dStart = OS_TimeGet();
    (*ctp->ctp_handler)(ctp->ctp_stream);
    term_printf("%ld\r\n", OS_TimeGet() - dStart);
-#endif   
-   
+#endif
+
    closesocket(ctp->ctp_stream->strm_csock);
    xfree(ctp->ctp_stream);
    xfree(ctp);
 
 #if 0 // Set to 1 to enable stack info output
-{   
+{
    uint32_t             Size;
    uint32_t             Free;
 
    Free  = OS_GetStackInfo(&Client->TCB, &Size);
    TAL_PRINTF("%s: S:%4d  U:%4d  F:%4d\n", Client->TCB.Name, Size, (Size - Free), Free);
-   
+
    if (Free < 128)
    {
       TAL_PRINTF("*** WebClient stack error: S:%4d  U:%4d  F:%4d ***\n", Size, (Size - Free), Free);
    }
-}   
+}
 #endif
 
    nNumThreads--;
-   
-   /* Handle web server idle */   
+   /* S-078: a client slot is free again - wake the accept task. */
+   OS_SemaSignal(&ClientSlotSema);
+
+   /* Handle web server idle */
    if (nNumThreads <= 0)
    {
       /* No more threads available, set time */
       gWebIdleStartTime = OS_TimeGet();
-   }      
-   
+   }
+
   OS_TaskExit();
 } /* WebClient */
 
@@ -273,10 +277,10 @@ static void WebServer (void *p)
    HTTP_STREAM         *ctp_stream;
    unsigned int         optval;
    client_info_t       *Client;
-   
+
    (void)p;
 
-   
+
    /* Setup client data */
    memset(ClientArray, 0x00, sizeof(ClientArray));
    for(int i=0; i<_MAX_WEB_CLIENT_TASKS; i++)
@@ -285,17 +289,19 @@ static void WebServer (void *p)
       ClientArray[i].Stack     = (uint8_t*)&ClientStack[i][0];
       ClientArray[i].StackSize = TASK_IP_WEB_CLIENT_STK_SIZE;
    }
-   
+   /* S-078: the slot-free semaphore must exist before the first accept. */
+   OS_SemaCreate(&ClientSlotSema, 0, OS_SEMA_COUNTER_MAX);
+
 
    /* Wait that the IP interface is ready for use */
    while(!IP_IF_IsReady(IFACE_ANY))
    {
       OS_TimeDly(500);
    }
-   
+
    /* Wait some time for the external switch */
    OS_TimeDly(DELAY_AFTER_LINK_MS);
-   
+
    /* Create server socket */
    sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
    if (sock != INVALID_SOCKET)
@@ -310,7 +316,7 @@ static void WebServer (void *p)
       {
          if (listen(sock, _MAX_WEB_CLIENT_TASKS) == 0)
          {
-            for (;;) 
+            for (;;)
             {
                len = sizeof(caddr);
                if ((csock = accept(sock, (struct sockaddr*)&caddr, &len)) == INVALID_SOCKET) /*lint !e740*/
@@ -322,20 +328,22 @@ static void WebServer (void *p)
                if (Client != NULL)
                {
                   /* Create the Http client task */
-                                    
+
                   //optval = 1000;
                   //setsockopt(csock, SOL_SOCKET, SO_RCVTIMEO, (char *)&optval, sizeof(optval));
 
 #if (HTTP_KEEP_ALIVE_REQ >= 1)
                   optval = 1;
                   setsockopt(csock, SOL_SOCKET, SO_KEEPALIVE, (char *)&optval, sizeof(optval));
-#endif                  
+#endif
 
                   ctp        = xmalloc(XM_ID_WEB, sizeof(CLIENT_THREAD_PARAM));
                   ctp_stream = xcalloc(XM_ID_WEB, 1, sizeof(HTTP_STREAM));
-                  
+
                   if ((ctp != NULL) && (ctp_stream != NULL))
                   {
+#if (_IP_WEBS_TLS_FAIL_OPEN >= 1)
+                     /* S-028 bench mode: the old cleartext GUI fallback */
                      if (0 == gRedirectHTTPtoHTTPS)
                      {
                         ctp->ctp_handler = HttpdClientHandler;
@@ -343,7 +351,24 @@ static void WebServer (void *p)
                      else
                      {
                         ctp->ctp_handler = TlsRedirHandler;
-                     }   
+                     }
+#else
+                     /*
+                      * S-028: product builds are fail-closed - until TLS is
+                      * confirmed up (gWebsTlsOk, which also covers the boot
+                      * window), every cleartext request is answered with the
+                      * fixed 503 error page: no GUI, no credentials, no
+                      * sessions on this path.
+                      */
+                     if (0 == gWebsTlsOk)
+                     {
+                        ctp->ctp_handler = TlsErrorPageHandler;
+                     }
+                     else
+                     {
+                        ctp->ctp_handler = TlsRedirHandler;
+                     }
+#endif
                      ctp->ctp_stream = ctp_stream;
                      ctp->ctp_stream->strm_ssock = sock;
                      ctp->ctp_stream->strm_csock = csock;
@@ -360,12 +385,23 @@ static void WebServer (void *p)
                      }
 
                      OS_TaskCreate(&Client->TCB, WebClient, (void*)Client, (TASK_IP_WEB_SERVER_PRIORITY + 1),
-                                   Client->Stack, Client->StackSize, 
+                                   Client->Stack, Client->StackSize,
                                    "WebClient");
-                               
+
                      while (nNumThreads >= _MAX_WEB_CLIENT_TASKS)
                      {
-                        OS_TimeDly(10);
+                         /*
+                          * S-078: block until a client task signals a free slot
+                          * instead of polling every 10 ticks; the loop hull re-checks
+                          * the counter (the semaphore is the wake-up, the counter
+                          * is the ground truth).
+                          */
+                         OS_SemaWait(&ClientSlotSema, OS_WAIT_INFINITE);
+                         /* S-078: the signal fires between the finishing task's
+                          * counter drop and its OS_TaskExit - grant one tick so
+                          * the exit completes and the array slot is visible as
+                          * free before the next accept. */
+                         OS_TimeDly(1);
                      }
                   }
                   else
@@ -373,9 +409,9 @@ static void WebServer (void *p)
                      /* Memory error */
                      if (ctp != NULL)        xfree(ctp);
                      if (ctp_stream != NULL) xfree(ctp_stream);
-                     
+
                      closesocket(csock);
-                  }                     
+                  }
                }
                else
                {
@@ -384,10 +420,10 @@ static void WebServer (void *p)
             }
          } /* end if "listen" */
       } /* end if "bind" */
-      
+
       closesocket(sock);
    }
-   
+
 } /* WebServer */
 
 /*************************************************************************/
@@ -448,18 +484,18 @@ void __attribute__((weak)) IP_WEBS_APIStart (void)
 int IP_WEBS_Init (void)
 {
    int rc = -1;
-   
+
    if (0 == nWebsInit)
    {
       nWebsInit = 1;
-      
-      /* 
-       * Initialize the stream interface. 
+
+      /*
+       * Initialize the stream interface.
        */
       StreamInit();
       StreamInitSsl(NULL, NULL);
-   
-      /* 
+
+      /*
        * Register media type defaults. These are configurable
        * in include/cfg/http.h or the Nut/OS Configurator.
        */
@@ -471,13 +507,13 @@ int IP_WEBS_Init (void)
       IP_WEBS_APIInit();
       IP_WEBS_CGIInit();
       IP_WEBS_SSIInit();
-      
+
       WebSidInit();
       IP_WEBS_LoginInit();
-      
-      rc = 0;                   
+
+      rc = 0;
    }
-      
+
    return(rc);
 } /* IP_WEBS_Init */
 
@@ -493,12 +529,12 @@ int IP_WEBS_Init (void)
 int IP_WEBS_Start (uint16_t wPort)
 {
    int rc = -1;
-   
+
    if ((1 == nWebsInit) && (0 == nWebsRunning))
    {
       nWebsRunning = 1;
       wServerPort  = wPort;
-        
+
 #if (_IP_WEB_TLS_ONLY == 0)
       IP_WEBS_APIStart();
       IP_WEBS_CGIStart();
@@ -507,13 +543,13 @@ int IP_WEBS_Start (uint16_t wPort)
       /* Create the HTTP server tasks */
       OS_TaskCreate(&TCBServerTask, WebServer, NULL, TASK_IP_WEB_SERVER_PRIORITY,
                     ServerStack, sizeof(ServerStack), "WebServer");
-#endif                    
-                   
-      rc = 0;                   
+#endif
+
+      rc = 0;
    }
-      
+
    return(rc);
-} /* IP_WEBS_Start */    
+} /* IP_WEBS_Start */
 
 /*************************************************************************/
 /*  IP_WEBS_IsRunnung                                                    */

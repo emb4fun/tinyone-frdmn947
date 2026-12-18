@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2015-2018 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2015 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  This module based on the win example from the Ethernut

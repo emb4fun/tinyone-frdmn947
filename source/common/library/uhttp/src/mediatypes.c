@@ -122,6 +122,12 @@ int MediaTypeHandlerBinary(HTTPD_SESSION *hs, const MEDIA_TYPE_ENTRY *mt, const 
 #endif
 
     data = xmalloc(XM_ID_WEB, READ_DATA_SIZE);
+    if (data == NULL)
+    {
+        /* S-162: the allocation was dereferenced unchecked below. */
+        HttpSendError(hs, 404);
+        return 0;
+    }
 
     fd = _open(filepath, _O_BINARY | _O_RDONLY);
     if (fd == -1) {
@@ -151,11 +157,27 @@ int MediaTypeHandlerBinary(HTTPD_SESSION *hs, const MEDIA_TYPE_ENTRY *mt, const 
         {
             /* Read first chunk of data */
             got = _read(fd, data, READ_DATA_SIZE);
-            if ((0x1f == (unsigned char)data[0]) && (0x8b == (unsigned char)data[1]))
+            if (got <= 0)
+            {
+                /*
+                 * S-162: a failed read returned -1 and the result was
+                 * used as an unvalidated byte count below - s_write
+                 * streamed (size_t)-1 bytes of out-of-bounds heap to
+                 * the client; a short read fed the gzip magic check
+                 * from uninitialized heap. Abort the transfer instead.
+                 */
+                HttpSendError(hs, 404);
+                _close(fd);
+                s_flush(hs->s_stream);
+                xfree(data);
+                return 0;
+            }
+            if ((got >= 2) &&
+                (0x1f == (unsigned char)data[0]) && (0x8b == (unsigned char)data[1]))
             {
                 isgzip = 1;
             }
-        
+
             HttpSendHeaderTop(hs, 200);
 #if !defined(HTTPD_EXCLUDE_DATE) && (HTTP_VERSION >= 0x10)
             HttpSendHeaderDate(hs, mtime);

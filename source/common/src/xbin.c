@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2019-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2019 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without
@@ -96,8 +96,11 @@ int xbin_Check (uint8_t *pImage, uint32_t ImageSize)
    int          nErr = XBIN_ERROR_NO_FW;
    XBIN_HEADER *pHeader;
    uint32_t      CRC32;
-
-   (void)ImageSize;
+   
+   /* S-064: The image size must be checked before the header is
+    * accessed, a smaller image can not contain a valid header.
+    */
+   if (ImageSize < sizeof(XBIN_HEADER)) return(XBIN_ERROR_NO_FW);
 
    pHeader = (XBIN_HEADER*)pImage;  /*lint !e826*/
 
@@ -109,11 +112,22 @@ int xbin_Check (uint8_t *pImage, uint32_t ImageSize)
       CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)pHeader, sizeof(XBIN_HEADER) - XBIN_SIZE_OF_CRC32);
       if (CRC32 == pHeader->dHeaderCRC32)
       {
-         /* Check xfile data CRC32 */
-         CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)&pImage[sizeof(XBIN_HEADER)], pHeader->dDataTotalSize);
-         if (CRC32 == pHeader->dDataCRC32)
+         /* S-064: The data size in the header must fit into the
+          * uploaded image, otherwise the CRC check below would
+          * read past the end of the upload buffer.
+          */
+         if (pHeader->dDataTotalSize <= (ImageSize - sizeof(XBIN_HEADER)))
          {
-            nErr = 0;
+            /* Check xfile data CRC32 */
+            CRC32 = adler32(ADLER_START_VALUE, (uint8_t*)&pImage[sizeof(XBIN_HEADER)], pHeader->dDataTotalSize);
+            if (CRC32 == pHeader->dDataCRC32)
+            {
+               nErr = 0;
+            }
+            else
+            {
+               nErr = XBIN_ERROR_CRC;
+            }
          }
          else
          {
@@ -125,7 +139,7 @@ int xbin_Check (uint8_t *pImage, uint32_t ImageSize)
          nErr = XBIN_ERROR_CRC;
       }
    }
-
+   
    return(nErr);
 } /* xbin_Check */
 

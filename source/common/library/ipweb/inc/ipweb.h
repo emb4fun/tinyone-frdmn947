@@ -64,6 +64,36 @@
 *  Global Definitions
 **************************************************************************/
 
+/*
+ * S-041 escape hatch (owner decision 17.12.2026, default: 0): skip the
+ * console setup PIN of the first-user setup. For a field upgrade from a
+ * version whose user.bin fails the new validation (S-145: CRC fail
+ * closed, S-145-Rest: magic/size-version check) when no serial terminal
+ * is reachable - the INIT mode serves the password setup form directly.
+ * NOTE: while this is active the first-user setup is reachable from
+ * the network again (pre-S-041 behavior) - remove it after the upgrade.
+ * The flag lives here and NOT in project.h: the ipweb library units
+ * see ipweb_conf.h via ipweb.h, but never project.h.
+ */
+#if !defined(IP_WEBS_IGNORE_USER_BIN_CHECK)
+#define _IP_WEBS_IGNORE_USER_BIN_CHECK    0
+#else
+#define _IP_WEBS_IGNORE_USER_BIN_CHECK    IP_WEBS_IGNORE_USER_BIN_CHECK
+#endif
+
+
+/*
+ * S-028: the TLS fail-open bench flag follows the IP_WEB_USER_TEST_SEED
+ * pattern - the build configuration defines IP_WEBS_TLS_FAIL_OPEN, this
+ * wrapper provides the internal fallback (product default: 0 = off,
+ * fail-closed).
+ */
+#if !defined(IP_WEBS_TLS_FAIL_OPEN)
+#define _IP_WEBS_TLS_FAIL_OPEN   0
+#else
+#define _IP_WEBS_TLS_FAIL_OPEN   IP_WEBS_TLS_FAIL_OPEN
+#endif
+
 #define WEB_UPLOAD_BUFFER_SIZE   (2*1024*1024)
 
 /*
@@ -76,6 +106,13 @@
  * The bound is checked before anything is allocated.
  */
 #define WEB_JSON_MAX_BODY_SIZE   (32*1024)
+
+/*
+ * S-073: the shared HTML output encoder of the SSI substitution
+ * boundary (defined in web_ssi.c). Every SSI value that is not a
+ * compile-time constant is written through it.
+ */
+void WebHtmlEscape (char *pDst, size_t dSize, const char *pSrc);
 
 typedef struct _web_upload_
 {

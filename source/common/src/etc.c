@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2019-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2019 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without 
@@ -224,7 +224,11 @@ void etc_Init (void)
       
       if (IP.Location[0] != 0)
       {
-         memcpy(Location, IP.Location, NVM_IP_LOC_LEN);
+         /* S-094: copy one byte less and terminate - a 16-byte all-
+          * printable NVM location must not leave the array unterminated,
+          * because etc_LocationGet hands it out as a C string. */
+         memcpy(Location, IP.Location, sizeof(Location) - 1);
+         Location[sizeof(Location) - 1] = 0;
       }         
    }
 

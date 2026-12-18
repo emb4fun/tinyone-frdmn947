@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2020-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2020 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without 
@@ -133,9 +133,12 @@ void cert_Init (void)
       Length = (size_t)_filelength(fd);
       if (Length < sizeof(DeviceKey))
       {
-         ReadCount = _read(fd, DeviceKey, Length); 
-         DeviceKey[ReadCount++] = 0;
-         DeviceKeySize = (size_t)ReadCount;
+         ReadCount = _read(fd, DeviceKey, Length);
+         if (ReadCount > 0)
+         {
+            DeviceKey[ReadCount] = 0;
+            DeviceKeySize = (size_t)ReadCount + 1;   /* incl. NUL, as before (S-149) */
+         }
       }
       _close(fd);
    }
@@ -147,9 +150,12 @@ void cert_Init (void)
       Length = (size_t)_filelength(fd);
       if (Length < sizeof(ChainCert))
       {
-         ReadCount = _read(fd, ChainCert, Length); 
-         ChainCert[ReadCount++] = 0;
-         ChainCertSize = (size_t)ReadCount;
+         ReadCount = _read(fd, ChainCert, Length);
+         if (ReadCount > 0)
+         {
+            ChainCert[ReadCount] = 0;
+            ChainCertSize = (size_t)ReadCount + 1;   /* incl. NUL, as before (S-149) */
+         }
       }
       _close(fd);
    }
@@ -264,9 +270,12 @@ int cert_Get_DeviceKey (char **buf, size_t *buflen)
    
    if ((buf != NULL) && (buflen != NULL))
    {
-      nErr    = 0;
-      *buf    = DeviceKey;
-      *buflen = DeviceKeySize;
+      if (DeviceKeySize > 0)   /* S-149: empty material fails, no success report */
+      {
+         nErr    = 0;
+         *buf    = DeviceKey;
+         *buflen = DeviceKeySize;
+      }
    }
    
    return(nErr);
@@ -287,9 +296,12 @@ int cert_Get_ChainCert (char **buf, size_t *buflen)
    
    if ((buf != NULL) && (buflen != NULL))
    {
-      nErr    = 0;
-      *buf    = ChainCert;
-      *buflen = ChainCertSize;
+      if (ChainCertSize > 0)  /* S-149: empty material fails, no success report */
+      {
+         nErr    = 0;
+         *buf    = ChainCert;
+         *buflen = ChainCertSize;
+      }
    }
    
    return(nErr);

@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2013-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2013 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without 
@@ -185,6 +185,22 @@ int term_printf (const char *fmt, ...)
       n = vsnprintf((char*)PrintfBuffer, sizeof(PrintfBuffer), fmt, ap);
       va_end(ap);
       (void)ap;
+
+      /*
+       * S-090: the vsnprintf return value is the length the output
+       * WOULD have had, not the length written - clamp it to the
+       * buffer (and to zero on an encoding error), so the UART never
+       * transmits bytes past the static buffer and a failure cannot
+       * become a 64 KB over-read through the uint16_t cast.
+       */
+      if (n < 0)
+      {
+         n = 0;
+      }
+      else if (n > (int)sizeof(PrintfBuffer) - 1)
+      {
+         n = (int)sizeof(PrintfBuffer) - 1;
+      }
   
       tal_COMSendBlock(&COMPort, PrintfBuffer, (uint16_t)n);
   
@@ -286,7 +302,7 @@ int __putchar (int ch)
 
 int UARTPuts(char *pTxBuffer, int numBytesToWrite)
 {
-   int n;
+   int n = 0;
    
    (void)numBytesToWrite;
 

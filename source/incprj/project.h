@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2025-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2025 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without 
@@ -49,7 +49,7 @@
 
 #define PROJECT_VER_MAJOR     1
 #define PROJECT_VER_MINOR_1   4
-#define PROJECT_VER_MINOR_2   1
+#define PROJECT_VER_MINOR_2   2
 
 #define PROJECT_VER_NUMBER    ((PROJECT_VER_MAJOR * 100) + (PROJECT_VER_MINOR_1 * 10) + PROJECT_VER_MINOR_2)
 
@@ -66,6 +66,8 @@
 #define PROJECT_SUPPORT_LOGIN 0
 #endif
 
+/* Only for testing the performance */
+#define PROJECT_SUPPORT_IPERF 0
 
 /*-----------------------------------------------------------------------*/
 /*    Task priorities and delays                                         */
@@ -95,7 +97,7 @@
 
 #define TASK_IP_WEB_TLS_SERVER_PRIORITY   64
 #define TASK_IP_WEB_TLS_SERVER_STK_SIZE   768
-#define TASK_IP_WEB_TLS_CLIENT_STK_SIZE   ((4*1024)+512)
+#define TASK_IP_WEB_TLS_CLIENT_STK_SIZE   (6*1024)
 
 #define TASK_IP_WEB_SERVER_PRIORITY       44
 #define TASK_IP_WEB_SERVER_STK_SIZE       768

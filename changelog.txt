@@ -2,12 +2,241 @@
 * Project: tinyone-frdmn947
 * Name   : "A small embedded DHCP and SNTP server"
 * Target : NXP FRDM-MCXN947
-* Version: 20261129
+* Version: 20261217
 ***************************************************************************
 * Tools  : SEGGER Embedded Studio 8.30c
 ***************************************************************************
 * URL    : https://www.emb4fun.de/projects/tone/index.html
 ***************************************************************************
+
+= Version 1.42 / 1.22, 17.12.2026
+
+   ========================================================================
+   WARNING - BREAKING CHANGE:
+   Due to security fixes in this version, the validation of the "user.bin"
+   file (where the password is stored) is much stricter now: files written
+   by older versions lack the new magic and size/version fields and are
+   rejected.
+
+   - Existing "user.bin" files are no longer valid after upgrading.
+   - You will need to set a new password.
+   - As a new security feature, the first-user setup prints a PIN on the
+     serial terminal, which must be entered on the web interface.
+
+   If you do not have access to the serial terminal, add the following
+   definition to "source/incprj/ipweb_conf.h" to skip the PIN check:
+
+   #define IP_WEBS_IGNORE_USER_BIN_CHECK  1
+
+   WARNING: while this definition is active, the first-user setup is
+   reachable from the network again (pre-S-041 behavior) - remove it
+   after the upgrade.
+   ========================================================================
+
+   The changes in this version were found by white-box testing.
+   Detailed information can be found under:
+   source/doc/reviews/security-review-report-v142.md
+
+   * Closed the fsapi descriptor validation gap (S-117): all six
+     wrapper functions guarded only fd < MAX_OPEN_FILES, so the API
+     accepted exactly what its own _open returns on failure: a
+     negative fd aliases the pFileSystemList (close(-1) cleared the
+     file system table until reboot) and an unused slot is a NULL
+     deref. Every wrapper checks fd >= 0, the upper bound and a
+     non-NULL pFS now, and the drive-prefix scan stops at the end of
+     the name and terminates Drive unconditionally (an unterminated
+     8-byte drive never reaches FindFSByDriveName anymore).
+   * Closed the allocator pool-bounds gap (S-046): MEMFree validated
+     only the block magic and list ID - both are user data for a
+     forged or stale pointer. The memory context records the pool
+     bounds now (lowest start, highest end, multi-region safe) and
+     MEMFree rejects a pointer outside its pool before the canary
+     check computes a read address from the untrusted dSize. A bogus
+     free is rejected silently instead of taking the device down or
+     threading a forged block into the free list.
+   * Closed the SSI include path traversal (S-148): the classic
+     file= include passed the raw attribute straight to _open, so
+     a volume-qualified path read SD0:/etc/user.bin and a ../
+     traversal escaped the web root. Both include forms are
+     web-root relative and traversal-checked now, the included
+     file length is validated before the read buffer is sized,
+     and the exec command stays name-dispatched through the
+     registered CGI table.
+   * Closed the unbounded SAN parser in the certificate chain
+     preview (S-160): GetANStr walked the certificate DER
+     without any bound - the OID scan read up to three bytes
+     past the buffer, the record walk trusted only the
+     attacker-controlled length bytes, the output buffer was
+     cleared with the size of the size parameter (4 bytes)
+     instead of the buffer itself, and GetSubjectTag could
+     hand back an unterminated buffer. Every read (extension
+     header, tag, length, data) is validated against an
+     explicit DER end pointer now, an IPv4 SAN entry must
+     carry exactly four address bytes, and a truncated or
+     malformed SAN extension fails closed with an empty
+     "Alternative Names" field instead of leaking adjacent
+     heap bytes into the cert.cgi reply.
+   * Closed the certificate store read robustness (S-149) and the
+     user database header hardening (S-145): cert_Init wrote the
+     string terminator before the key buffer when the SD read
+     failed (a -1 result used as an index) and the getters
+     reported success with empty material, letting the TLS stack
+     parse unset pointers. The reads are guarded now, empty
+     material fails the getters and InitTls checks both results
+     before parsing; the user database additionally validates
+     magic and size/version after the CRC check - a CRC-intact
+     but foreign or incompatible-format file fails closed into
+     the first-user setup as well. The always-accept dummy auth
+     backends are refused by a release-build guard (S-163):
+     _IP_WEB_SID_SUPPORT == 0 links demo stubs that accept every
+     credential - a release build now aborts with an #error
+     unless a debug/demo configuration is built (same
+     release-gate class as the S-044 canary policy). cert.c and
+     web_user.c are divergent files, every edit applied to both
+     trees individually; web_ssl.c and the dummy backends
+     mirrored.
+   * Closed the read-error-as-byte-count pair in the file serving
+     paths (S-150, S-162): fs.c ReadBuffer used the raw _read()
+     result as an unsigned byte count - a failed read (-1) wrapped
+     the buffer index and the next iteration wrote out of bounds
+     into the web-root buffer, a zero return spun the loop forever.
+     ReadBuffer now aborts on read errors and reports the failure,
+     both mount paths reject a failed or empty length probe before
+     the allocation and never mount a partially read web image (the
+     card-mount path falls back to the ROMFS root); mediatypes.c
+     MediaTypeHandlerBinary streamed the first chunk unvalidated -
+     a failed read became a (size_t)-1 byte count and streamed
+     out-of-bounds heap to the client, a short read fed the gzip
+     magic check from uninitialized memory. The first chunk is now
+     guarded exactly like the loop, the gzip check runs only on two
+     or more delivered bytes, the transfer aborts with an error
+     response and the previously unchecked read-buffer allocation
+     is guarded as well. The MCX update path already checks its
+     read counts (verified in the sweep). fs.c is a deliberately
+     diverged file - every edit was applied to both trees
+     individually (ReadBuffer/Mount/SDMountCallback, mediatypes.c).
+     Live-verified in normal operation on the AM335x (17.12.2026):
+     a web-image update mounts the new image through the guarded
+     path and multi-chunk page downloads (up to 41 KB) serve
+     intact; the failure paths stay hardware-triggered.
+   * Closed the session-triggered device freeze in the time JSON
+     handler (S-146): TimeGet was the only CGI argument loop that
+     used the HttpArgReadNext() result without a NULL check - a
+     POST whose Content-Length exceeds the bytes actually sent made
+     the provider return NULL and the first strcmp dereferenced it,
+     freezing the whole device until power-cycle (the S-114 loop
+     bound did not cover this dereference). The loop now breaks on
+     NULL and adds a bounded argument count (32, TIME_GET_MAX_ARGS)
+     against announced-body argument floods; legitimate callers ask
+     for the eight known fields at most. All other HttpArgReadNext()
+     call sites (web_cgi.c, web_login.c, ip_dhcpserver.c and the
+     MCX mod_vfs.c) were audited and already carry the check
+     (web_cgi.c, byte-identical in both trees). On-target
+     verified on the AM335x (17.12.2026): the freeze reproduction
+     (Content-Length announced over the bytes sent, half-close) is
+     answered with 200 and an empty partial JSON, the argument
+     flood stops at exactly 32 fields, the device stays alive;
+     probe archived re-runnable.
+   * Closed the first-user setup takeover (S-041): the INIT mode now
+     requires a boot-bound setup PIN printed on the serial console.
+     When user.bin is missing or corrupt, the device generates a
+     6-digit TRNG code (RAM-only, console-only) and the login page
+     asks for it before the first-user password can be installed
+     (set_pin.cgi); a wrong entry rotates to a fresh code printed on
+     the console and counts into the per-IP login lockout, and only a
+     session that passed the PIN check may install the first admin
+     password - a raw login.cgi POST is gated by the same check, so a
+     network-only attacker with the store deleted can no longer take
+     over the device. The PIN is wiped on first success and on
+     completion, and never crosses the network (web_user.c, web_sid.c,
+     web_login.c, byte-identical in both trees; the login.htm part
+     lives in the AM335x webpage). The console banner prints at the
+     end of the boot log and can be re-shown with the 'p' key (main.c),
+     the PIN without a separator; verified live on the AM335x (16.12.2026):
+     rotation, lockout, provisioning, the same-boot fail-closed, the 'p'
+     reprint, the raw-POST takeover rejection and the no-network-leak
+     negative - closed as fixed and on-target verified (the MCX confirm
+     pass runs when the board is back in operation).
+   * Fixed the user database integrity handling (S-145): a CRC-
+     corrupted user.bin is now treated exactly like a missing file -
+     the device enters the first-user setup instead of silently
+     running a corrupted database, and the re-provisioning
+     overwrites the corrupt file (web_user.c, byte-identical in
+     both trees; the S-041 setup-code gate rides with its own
+     implementation). On-target verified (13.12.2026): a valid
+     database logs in unchanged, a one-byte corruption at offset
+     0x20 leads into the first-user setup after reboot.
+   * Added allocator canaries against heap overflows (S-044): every
+     allocated block now carries a 32-bit canary (0x5AA5C0DE) in its
+     alignment padding, planted in MEMMalloc and verified in MEMFree
+     before any free-list merge arithmetic; MEMGetUsedSize reports a
+     corrupted block as invalid so realloc detects it before copying,
+     and the initial pool blocks carry the canary too. A trampled
+     canary halts the debug build in an endless nop loop (for the
+     debugger) and resets the release build immediately, no print -
+     an explicit branch, deliberately not TAL_ASSERT, which would
+     compile away under TAL_NO_ASSERT (talmem.c, byte-identical in
+     both trees). +16 bytes only for requests already aligned to 16.
+     Verified on the AM335x target (13.12.2026): soak, baselines
+     and the console corruption proof (case 'y', main.c) all green.
+     This target's round is verified too (13.12.2026): the ported
+     'y' hook proves the halt in the branch, soak 440/440 with
+     pool delta 0, mDNS/LLMNR 8/8 on the first run, new MCX pool
+     baselines; the release reset check is verified (13.12.2026):
+     the trampled canary resets the Release target immediately.
+     S-044 is fully closed on both targets.
+   * Cortex-M port review round on the MCX-N947 target (12.12.2026,
+     see source/doc/reviews/mcx-port-review.md): the complete v1.42
+     fix wave verified byte-identical in the tree diff and live on
+     this target.
+   * Fixed undersized task stacks for the v1.42 request depths
+     (S-137): TLS client task 4608 -> 6144 bytes (the PBKDF2 login
+     and the stat render exceeded the old size and crashed the
+     target during the first probe contact), RX task 2048 -> 3072
+     bytes (incprj/project.h).
+   * Fixed missing HTTP response on argument-less admin action
+     CGI requests (net_set, time_set, time_zone_set, time_ntp_set,
+     time_sync_sntp, upload, upgrade, dhcps_set, S-138): explicit
+     400 error page now instead of idling until the keep-alive
+     timeout (web_cgi.c, ip_dhcpserver.c - fixed in both trees,
+     verified 8/8 on this target).
+   * Fixed the session table lockout (S-142, both platforms): a full
+     session table evicts the oldest anonymous entry (then the oldest
+     last-access) instead of refusing new sessions - new visitors
+     always get a session now (web_sid.c). The per-IP single-session
+     displacement (S-141) is accepted as a documented limitation.
+   * Hardened the dormant syslog client (S-101, both trees): the
+     caller-supplied tag is clamped (its would-be length could push
+     the pointer arithmetic past the buffer and underflow the final
+     vsnprintf size argument - the negative-size write), the send
+     lengths are clamped in both send paths (the S-090-class
+     read-side OOB into the UDP frame), embedded control characters
+     are scrubbed before the send (log-injection guard), and
+     IP_SYSL_Output returns 0 on success per its documented contract
+     (ipapi/src/ip_syslog.c, now byte-identical in both trees). The
+     client stays dormant (no callers); the activation design for
+     security event logging is documented as S-143
+     (source/doc/reviews/s-143-syslog.md).
+   * Fixed unterminated image names on the update paths (S-135):
+     the DataName copies in WebUpload, FwUploadTemp and the name
+     getters copy one byte less and are NUL-terminated now, like
+     the AM335x fix of the S-094 class (common/src/fs.c).
+   * Locked the unused web-image update paths on this target
+     (S-136, owner decision Option A): the web pages are part of
+     the firmware image here and the XFILE mount is stubbed - web
+     uploads and web upgrades answer with an explicit error now
+     instead of writing files without effect (common/src/fs.c).
+   * Bounded the SD card transfer waits (S-140): the SDMMC
+     host waited for transfer completion forever in software,
+     relying only on the USDHC hardware timeout interrupts; the
+     wait is bounded to 5000 ms now, so a lost interrupt becomes
+     a clean disk error instead of a device-wide file-access
+     deadlock (the S-118 fix class; SDMMC SDK host).
+   * Moved the multi-pbuf receive buffer from the task stack to a
+     static buffer and clamped the copy length (S-139): the
+     ethernetif frame reassembly buffer is now file-static and
+     the enet_read_frame copy is bounded to sizeof - independent
+     of the ENET hardware frame limit (lwip_port/ethernetif.c).
 
 = Version 1.41 / 1.21, 29.11.2026
    The changes in this version were found by white-box testing.

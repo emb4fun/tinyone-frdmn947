@@ -114,6 +114,7 @@ typedef struct _client_tls_info_
 /*=======================================================================*/
 
 extern int gRedirectHTTPtoHTTPS;
+extern int gWebsTlsOk;          /* S-028: the fail-closed gate, defined in ipweb.c */
 
 /*=======================================================================*/
 /*  Definition of all local Data                                         */
@@ -129,6 +130,7 @@ static client_tls_info_t   ClientArray[_MAX_WEB_TLS_CLIENT_TASKS];
 static uint64_t            ClientStack[_MAX_WEB_TLS_CLIENT_TASKS][TASK_IP_WEB_TLS_CLIENT_STK_SIZE/8];
 
 static int       nNumThreads = 0;
+static OS_SEMA      TlsClientSlotSema;   /* S-078: the slot-free semaphore for the TLS accept task */
 static int       nWebsTlsRunning = 0;
 static uint16_t  wServerPort;
 
@@ -218,13 +220,21 @@ static int InitTls (void)
     * 1. Load the certificates and private key
     */
     
+   /*
+    * S-149: the cert getters now fail (-1) instead of reporting
+    * success with empty material - check the results before the
+    * parse, an empty or missing store must never reach the parser
+    * with unset pointers and lengths.
+    */
    /* Check if a certificate chain is available */
-   cert_Get_ChainCert(&buf, &buflen);
+   rc = cert_Get_ChainCert(&buf, &buflen);
+   if (rc != 0) goto exit; /*lint !e801*/
    rc = mbedtls_x509_crt_parse(&srvcert, (const unsigned char *) buf, buflen);
    if(rc != 0) goto exit; /*lint !e801*/
 
    /* Device private key */
-   cert_Get_DeviceKey(&buf, &buflen);
+   rc = cert_Get_DeviceKey(&buf, &buflen);
+   if (rc != 0) goto exit; /*lint !e801*/
    rc = mbedtls_pk_parse_key(&pkey, (const unsigned char *) buf, buflen, NULL, 0);
    if(rc != 0) goto exit; /*lint !e801*/
 
@@ -285,12 +295,25 @@ static client_tls_info_t *FindFreeClient (void)
 static void WebClientTls (void *p)
 {
    int                  ret;
+   int                  SetupOk = 0;
    client_tls_info_t   *Client = (client_tls_info_t*)p;
    CLIENT_THREAD_PARAM *ctp    = (CLIENT_THREAD_PARAM *)Client->ctp;
    
    /* Prepare SSL context */
    mbedtls_ssl_init(&Client->ssl);
-   mbedtls_ssl_setup(&Client->ssl, &conf);
+
+   /*
+    * S-029: the setup result was unchecked, and the exit path below
+    * reset the context even after a failed setup (the reset requires
+    * a completed setup).
+    */
+   ret = mbedtls_ssl_setup(&Client->ssl, &conf);
+   if (ret != 0)
+   {
+      goto exit;  /*lint !e801*/
+   }
+   SetupOk = 1;
+
    mbedtls_ssl_set_bio(&Client->ssl, (void*)Client->Sock, mbedtls_net_send, mbedtls_net_recv, NULL);
    
    /* SSL handshake */
@@ -314,9 +337,12 @@ static void WebClientTls (void *p)
    }
    
    
-exit:   
-   /* Free SSL context */
-   mbedtls_ssl_session_reset(&Client->ssl);
+exit:
+   /* Free SSL context (S-029: reset only after a completed setup) */
+   if (SetupOk != 0)
+   {
+      mbedtls_ssl_session_reset(&Client->ssl);
+   }
    mbedtls_ssl_free(&Client->ssl);
    
    closesocket(ctp->ctp_stream->strm_csock);
@@ -334,6 +360,8 @@ exit:
 #endif
 
    nNumThreads--;
+   /* S-078: a TLS client slot is free again - wake the accept task. */
+   OS_SemaSignal(&TlsClientSlotSema);
 
    OS_TaskExit();
 } /* WebClientTls */
@@ -370,6 +398,9 @@ static void WebServerTls (void *p)
       ClientArray[i].StackSize = TASK_IP_WEB_TLS_CLIENT_STK_SIZE;
    }
    
+
+   /* S-078: the slot-free semaphore must exist before the first accept. */
+   OS_SemaCreate(&TlsClientSlotSema, 0, OS_SEMA_COUNTER_MAX);
 
    /* Wait that the IP interface is ready for use */
    while(!IP_IF_IsReady(IFACE_ANY))
@@ -446,7 +477,18 @@ static void WebServerTls (void *p)
                                
                      while (nNumThreads >= _MAX_WEB_TLS_CLIENT_TASKS)
                      {
-                        OS_TimeDly(10);
+                        /*
+                         * S-078: block until a TLS client task signals a free
+                         * slot instead of polling every 10 ticks; the loop
+                         * hull re-checks the counter (the semaphore is the
+                         * wake-up, the counter is the ground truth).
+                         */
+                        OS_SemaWait(&TlsClientSlotSema, OS_WAIT_INFINITE);
+                        /* S-078: the signal fires between the finishing task's
+                         * counter drop and its OS_TaskExit - grant one tick so
+                         * the exit completes and the array slot is visible as
+                         * free before the next accept. */
+                        OS_TimeDly(1);
                      }
                   }
                   else
@@ -511,13 +553,39 @@ int IP_WEBS_SSLStart (uint16_t wPort)
       if (0 == rc)
       {
          gRedirectHTTPtoHTTPS = 1;
+#if (_IP_WEBS_TLS_FAIL_OPEN == 0)
+         /*
+          * S-028: product builds are fail-closed - the cleartext port
+          * serves the fixed 503 error page until TLS is confirmed up
+          * (this also covers the boot window between the plain HTTP
+          * start and this point).
+          */
+         gWebsTlsOk = 1;
+#endif
       }
           
       /* Create the HTTP server tasks */
+#if (_IP_WEBS_TLS_FAIL_OPEN >= 1)
+#warning "S-028 bench mode: TLS fail-open - the cleartext GUI fallback is active, do not ship this build"
+      /* bench build: today's behavior - the accept task also spawns with a dead context */
       OS_TaskCreate(&TCBServerTask, WebServerTls, NULL, TASK_IP_WEB_TLS_SERVER_PRIORITY,
                     ServerStack, sizeof(ServerStack), "WebServerTls");
+#else
+      /*
+       * S-028: spawn the TLS accept task only with a live context - a
+       * failed InitTls leaves port 443 dead (connection refused) instead
+       * of accepting handshakes that can never succeed.
+       */
+      if (0 == rc)
+      {
+         OS_TaskCreate(&TCBServerTask, WebServerTls, NULL, TASK_IP_WEB_TLS_SERVER_PRIORITY,
+                       ServerStack, sizeof(ServerStack), "WebServerTls");
+      }
+#endif
                    
-      rc = 0;                   
+#if (_IP_WEBS_TLS_FAIL_OPEN >= 1)
+      rc = 0;                   /* bench: keep today's always-OK return */
+#endif
    }                   
 
    return(rc);

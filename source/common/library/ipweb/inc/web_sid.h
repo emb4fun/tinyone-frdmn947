@@ -70,7 +70,7 @@
 void     WebSidInit (void);
 char    *WebSidParseCookie (char *pCookie);
 char    *WebSidCreateCookie (HTTPD_SESSION *hs);
-char    *WebSidCreateNonce (HTTPD_SESSION *hs);
+void     WebSidCookieAttr (HTTPD_SESSION *hs, char *pAttr, size_t Size);
 int      WebSidCheck (HTTPD_SESSION *hs, char *pSessionID, int nIsHttp);
 int      WebSidCheckAccessGranted (HTTPD_SESSION *hs, char *pSessionID, int nIsHttp);
 
@@ -82,14 +82,19 @@ uint32_t WebSidGetPermission (int nSIDEntry);
 char    *WebSidGetUser (int nSIDEntry);
 int      WebSidSetNewPass (HTTPD_SESSION *hs, char *pOldPass, char *pNewPass);
 
-int      WebSidLoginInit (void);
+/* S-041: 0 = no INIT, -1 = INIT + PIN gate not passed, 1 = INIT + PIN gate passed */
+int      WebSidLoginInit (HTTPD_SESSION *hs);
 int      WebSidLoginInitSet (HTTPD_SESSION *hs, char *pNewPass);
 
-int      WebSidLoginBlocked (void);
-uint32_t WebSidLoginBlockedTime (void);
+/* S-041: console PIN gate of the first-user setup (session-bound flag) */
+int      WebSidSetupAllow (HTTPD_SESSION *hs);
+int      WebSidSetupAllowed (HTTPD_SESSION *hs);
+
+int      WebSidLoginBlocked (HTTPD_SESSION *hs);
+uint32_t WebSidLoginBlockedTime (HTTPD_SESSION *hs);
 uint32_t WebSidLogoutTime (HTTPD_SESSION *hs);
 
-void     WebSidErrorCntSet (int nError);
+void     WebSidErrorCntSet (HTTPD_SESSION *hs, int nError);
 
 #endif /* !__WEB_SID_H__ */
 

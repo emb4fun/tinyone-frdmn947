@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2025-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2025 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without
@@ -66,6 +66,33 @@
  * it must be measured on the target.
  */
 #define IP_WEB_USER_PBKDF2_ITER           4096
+
+/* Must only be used for tests */
+#define IP_WEB_USER_TEST_SEED             0
+
+
+/*
+ *  S-041 escape hatch (owner decision 17.12.2026)
+ *
+ *  WARNING - BREAKING CHANGE:
+ *  Due to security fixes, the validation of the "user.bin"
+ *  file (where the password is stored) is much stricter now: files written
+ *  by older versions lack the new magic and size/version fields and are
+ *  rejected.
+ *
+ *  - Existing "user.bin" files are no longer valid after upgrading.
+ *  - You will need to set a new password.
+ *  - As a new security feature, the first-user setup prints a PIN on the
+ *    serial terminal, which must be entered on the web interface.
+ *
+ *  If you do not have access to the serial terminal, set the following
+ *  definition to 1.
+ *
+ *  WARNING: while this definition is active, the first-user setup is
+ *  reachable from the network again (pre-S-041 behavior) - remove it
+ *  after the upgrade.
+ */
+#define IP_WEBS_IGNORE_USER_BIN_CHECK  1
 
 /**************************************************************************
 *  Macro Definitions

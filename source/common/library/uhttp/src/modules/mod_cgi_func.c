@@ -64,7 +64,7 @@ HTTP_CGI_FUNCTION *HttpCgiFunctionLookup(const char *uri)
     return cgi;
 }
 
-int HttpRegisterCgiFunction(const char *uri, HTTP_CGI_HANDLER handler)
+int HttpRegisterCgiFunction(const char *uri, HTTP_CGI_HANDLER handler, uint32_t dPermission)
 {
     int rc = -1;
     HTTP_CGI_FUNCTION *cur = NULL;
@@ -81,11 +81,20 @@ int HttpRegisterCgiFunction(const char *uri, HTTP_CGI_HANDLER handler)
     if (i) {
         HTTP_CGI_FUNCTION *cgi;
 
+        /*
+         * S-098: a NULL handler for an UNREGISTERED uri used to create
+         * a NULL-handler entry; NULL is only valid as a remove-request
+         * for an existing registration (the else branch below).
+         */
+        if (NULL == handler) {
+            return -1;
+        }
         cgi = xcalloc(XM_ID_WEB, 1, sizeof(HTTP_CGI_FUNCTION));
         if (cgi) {
             cgi->cgi_uri = xstrdup(XM_ID_WEB, uri);
             if (cgi->cgi_uri) {
                 cgi->cgi_handler = handler;
+                cgi->cgi_permission = dPermission;
                 if (cur) {
                     ISC_LIST_INSERTBEFORE(cgiFunctionList, cur, cgi, cgi_link);
                 } else {
@@ -100,12 +109,28 @@ int HttpRegisterCgiFunction(const char *uri, HTTP_CGI_HANDLER handler)
     else if (handler) {
         /* Override registered handler. */
         cur->cgi_handler = handler;
+        cur->cgi_permission = dPermission;
     }
     else {
         /* Remove registered handler. */
         ISC_LIST_UNLINK_TYPE(cgiFunctionList, cur, cgi_link, HTTP_CGI_FUNCTION);
         xfree(cur->cgi_uri);
         xfree(cur);
+    }
+    return rc;
+}
+
+int HttpCgiFunctionGetPermission(const char *uri, uint32_t *pPerm)
+{
+    HTTP_CGI_FUNCTION *cgi;
+    int rc = 0;
+
+    HTTP_ASSERT((uri != NULL) && (pPerm != NULL));
+
+    cgi = HttpCgiFunctionLookup(uri);
+    if (cgi) {
+        *pPerm = cgi->cgi_permission;
+        rc = 1;
     }
     return rc;
 }

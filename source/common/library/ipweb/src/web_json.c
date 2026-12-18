@@ -82,6 +82,14 @@
 /*  Out   : none                                                         */
 /*  Return: 0 = OK / -1 = ERROR                                          */
 /*************************************************************************/
+/*
+ * NOTE (S-076): a string token ending at the final input byte (jsmn in
+ * non-strict mode accepts trailing top-level elements) receives its
+ * in-place terminator at pData[Len]: callers must provide a buffer with
+ * Len+1 writable bytes. IP_JSON_ParseHS() guarantees this with its +1
+ * allocation; this raw form currently has no callers in the tree
+ * (code audit and on-target probe, 10.12.2026).
+ */
 int IP_JSON_Parse (json_t *pJSON, size_t Count, char *pData, size_t Len)
 {
    int         rc = -1;
@@ -181,7 +189,8 @@ int IP_JSON_ParseHS (HTTPD_SESSION *hs, json_t *pJSON, size_t Count)
    /* Create token and data memory */
    pTokens = (jsmntok_t*)xmalloc(XM_ID_WEB, sizeof(jsmntok_t) * Count);
    /* One byte extra: the token loop below terminates each string token in
-      place with pStart[wLen] = 0, which must always land inside the block. */
+      place with pStart[wLen] = 0, which must always land inside the block
+      (S-001, S-076). */
    pData   = (char*)xmalloc(XM_ID_WEB, wLen + 1);
 
    /* Check for valid memory */

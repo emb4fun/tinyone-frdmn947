@@ -48,8 +48,16 @@
 *  Global Definitions
 **************************************************************************/
 
-#define USER_MODE_NORMAL   0
-#define USER_MODE_TOTP     1
+#if !defined(IP_WEB_USER_TEST_SEED)
+#define _IP_WEB_USER_TEST_SEED   0
+#else
+#define _IP_WEB_USER_TEST_SEED   IP_WEB_USER_TEST_SEED
+#endif
+
+
+#define USER_MODE_NORMAL         0
+#define USER_MODE_TOTP           1
+#define USER_MODE_TOTP_PENDING   2   /* S-071: enrolment started, seed persisted */
 
 /**************************************************************************
 *  Macro Definitions
@@ -63,6 +71,12 @@ void  WebUserInit (void);
 
 int   WebUserIsFirstUser (void);
 void  WebUserFirstUserSet (char *pPassword);
+
+/* S-041: verify the console setup PIN of the first-user setup */
+int   WebUserFirstUserCheckPin (const char *pPin);
+
+/* S-041: print the setup PIN banner on the console (no rotation) */
+void  WebUserFirstUserShowPin (const char *pReason);
 
 int   WebUserCheckUserPassword (char *pUser, char *pPassword, uint32_t *pPermission);
 int   WebUserCheckUserPasswordTOTP (char *pUser, char *pPassword, uint32_t *pPermission, uint32_t dCode);
@@ -78,9 +92,13 @@ int   WebUserPasswordReset (char *pUser, char *pPassNew, char *pResetCode);
 
 int   WebUserIsTOTP (char *pUser);
 int   WebUserGetTOTPSecretBase32 (char *pUser, char *pBase32, size_t Base32Size);
+int   WebUserTOTPPendingState (char *pUser);
 int   WebUserTOTPEnable (char *pUser, uint32_t dValue);
 int   WebUserTOTPDisable (char *pUser, char *pPassword);
 int   WebUserCheckTOTP (char *pUser, uint32_t dValue);
+
+/* S-134: login timing equalizer for unknown usernames */
+void  WebUserDummyHash (char *pPassword);
 
 #endif /* !__WEB_USER_H__ */
 

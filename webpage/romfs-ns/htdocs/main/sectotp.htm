@@ -77,7 +77,7 @@
          } // end ajax.onreadystatechange
          ajax.send(data);
       }
-      
+
       /**************************************************************/
 
       function MyCancel1()
@@ -131,36 +131,102 @@
       }
 
       /**************************************************************/
-    
+
+      var MyTotpIssuer = "";
+      var MyTotpLabel  = "";
+      var MyQr         = null;
+
+      function MyEnrol()
+      {
+         /* S-071: the secret is served ONCE in the response to this
+            explicit enrolment action - never again on a page view. */
+         let ajax;
+         let data;
+
+         data = JSON.stringify({ mode: "enrol" });
+         ajax = GetAjaxObject();
+         ajax.open("POST", "/cgi-bin/totp.cgi", true);
+         ajax.onreadystatechange = function()
+         {
+            if ((this.readyState == 4) && (this.status == 200))
+            {
+               let jdata = JSON.parse(this.responseText);
+               let err = jdata.err;
+
+               /* Check for blocked error */
+               if (err == -2 )
+               {
+                  /* Login blocked, try again */
+                  window.location.replace('/login.htm');
+               }
+               /* Check for any error */
+               else if (err != 0)
+               {
+                  /* Already enabled or an error: reload the page state */
+                  window.location.replace('sectotp.htm');
+               }
+               else
+               {
+                  let totp_secret = jdata.secret;
+                  let totp_msg;
+
+                  totp_msg = "otpauth://totp/" + MyTotpLabel + "?secret=" + totp_secret + "&issuer=" + MyTotpIssuer;
+
+                  if (MyQr == null)
+                  {
+                    MyQr = new QRCode(document.getElementById("qr_totp"), {
+                    width  : 200,
+                    height : 200
+                    });
+                  }
+                  MyQr.makeCode(totp_msg);
+                  document.getElementById("qr_totp_sec").textContent = totp_secret;
+                  document.getElementById("tr1_start").style.display = "none";
+                  document.getElementById("tr1_hint").style.display  = "none";
+                  document.getElementById("tr1_qr").style.display    = "block";
+                  document.getElementById("tr1_form").style.display  = "";
+               }
+            }
+         }
+         ajax.send(data);
+      }
+
+      /**************************************************************/
+
       function Ready()
       {
-        let totp_msg;
-        let totp_issuer = <%sys_login_totp_issuer%>;
-        let totp_label  = <%sys_login_totp_label%>;
-        let totp_ena    = parseInt('<%sys_login_totp_ena%>');
-        let totp_secret = <%sys_login_totp%>;
-        
+        let totp_ena     = parseInt('<%sys_login_totp_ena%>');
+        let totp_pending = parseInt('<%sys_login_totp_pending%>');
+
+        MyTotpIssuer = <%sys_login_totp_issuer%>;
+        MyTotpLabel  = <%sys_login_totp_label%>;
+
         if (0 == totp_ena)
         {
           document.getElementById("tr1").style.display = "block";
           document.getElementById("tr2").style.display = "none";
-        
-          totp_msg = "otpauth://totp/" + totp_label + "?secret=" + totp_secret +"&issuer=" + totp_issuer;
-        
-          let qr_totp = new QRCode(document.getElementById("qr_totp"), {
-	         width  : 200,
-	         height : 200
-          });
-        
-          qr_totp.makeCode(totp_msg);
-          document.getElementById("qr_totp_sec").innerHTML = totp_secret;
+
+          /* S-071: no secret/QR on the page view - the buttons below
+             fetch it once via the explicit enrolment action. */
+          document.getElementById("tr1_qr").style.display   = "none";
+          document.getElementById("tr1_form").style.display = "none";
+          if (0 == totp_pending)
+          {
+            document.getElementById("tr1_start").style.display = "";
+            document.getElementById("tr1_hint").style.display  = "none";
+          }
+          else
+          {
+            document.getElementById("tr1_start").style.display = "none";
+            document.getElementById("tr1_hint").style.display  = "";
+          }
         }
         else
         {
           document.getElementById("tr1").style.display = "none";
           document.getElementById("tr2").style.display = "block";
-        } 
-        
+        }
+
         LogoutCheck();
       }
 
@@ -239,10 +305,12 @@
                       <tr align="center">
                         <td>&nbsp;</td>
                         <td>
-                          <div id="qr_totp" style="margin: 20px 0 10px 0"></div>
-                          <div>
-                            <p style="font-size:16px">Secret: <span id="qr_totp_sec"></span></p>   
-                          </div> 
+                          <div id="tr1_qr" style="display:none">
+                            <div id="qr_totp" style="margin: 20px 0 10px 0"></div>
+                            <div>
+                              <p style="font-size:16px">Secret: <span id="qr_totp_sec"></span></p>
+                            </div>
+                          </div>
                         </td>
                         <td>&nbsp;</td>
                       </tr>
@@ -251,7 +319,40 @@
                         <td>&nbsp;</td>
                         <td>
                      
-                          <div class="content">
+                          <!-- S-071 cosmetic: these blocks use the page's .content
+                               layout (table-cell - the shown state falls back to
+                               the CSS via display=""), and a single button is
+                               centered in its own paragraph - the label column of
+                               the two-button forms would push it left. -->
+                          <div class="content" id="tr1_start" style="display:none">
+                            <p style="text-align:center">
+                              Two-factor authentication based on TOTP is not active.
+                              <br><br>Press "Start enrolment" to create the secret and to display
+                              <br><br>the QR code and the secret once.
+                            </p>
+                            <p style="text-align:center">
+                              <button class="play" type="button" name="button3" value="enrol" onclick="javascript:MyEnrol()">
+                                Start enrolment
+                              </button>
+                            </p>
+                            <br/>
+                          </div>
+
+                          <div class="content" id="tr1_hint" style="display:none">
+                            <p style="text-align:center">
+                              An enrolment is already pending. If your authenticator did not
+                              <br><br>scan the displayed code, request a new one - the previous secret
+                              <br><br>becomes invalid then.
+                            </p>
+                            <p style="text-align:center">
+                              <button class="play" type="button" name="button4" value="enrol" onclick="javascript:MyEnrol()">
+                                Request new code
+                              </button>
+                            </p>
+                            <br/>
+                          </div>
+
+                          <div class="content" id="tr1_form" style="display:none">
                             <form name="formular1" method="post" accept-charset="utf-8">
                            
                               <div id="tr1_err" style="display:none">
@@ -283,6 +384,7 @@
                                 </button>
                               </fieldset>
                             </form>
+                            <br/>
                           </div>
                      
                         </td>
@@ -302,7 +404,7 @@
               </tr>
             </table>
          </div>   
-          <!-- table_row #1 --> 
+          <!-- table_row #1 -->
 
 
           <!-- table_row #2 -->

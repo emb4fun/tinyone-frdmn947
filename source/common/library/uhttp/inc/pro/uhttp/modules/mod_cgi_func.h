@@ -55,6 +55,18 @@ typedef struct _HTTP_CGI_FUNCTION HTTP_CGI_FUNCTION;
 
 typedef int (*HTTP_CGI_HANDLER) (HTTPD_SESSION*);
 
+/*
+ * S-065 permission tiers: required permission masks carried by every
+ * CGI registration and enforced centrally by the uhttpd CGI dispatcher
+ * (deny by default for unregistered names). The SID slot must exist for
+ * every request; CGI_PERM_PREAUTH additionally skips the granted-session
+ * check. Specific permission bits (e.g. 0x00000001) may be required as
+ * well; the check is (session_perm & mask) == mask.
+ */
+#define CGI_PERM_PREAUTH       0xFFFFFFFEu /* SID slot, no granted session */
+#define CGI_PERM_ANY_SESSION   0x00000000u /* any granted session */
+#define CGI_PERM_ADMIN         0xFFFFFFFFu /* all permission bits (admin only) */
+
 /*!
  * \brief Common gateway interface function entry structure.
  *
@@ -68,6 +80,8 @@ struct _HTTP_CGI_FUNCTION {
     char *cgi_uri;
     /*! \brief Registered CGI function. */
     HTTP_CGI_HANDLER cgi_handler;
+    /*! \brief Required permission mask (S-065). */
+    uint32_t cgi_permission;
 };
 
 /*!
@@ -85,7 +99,7 @@ struct _HTTP_CGI_FUNCTION {
  *     return 0
  * }
  *
- * if (HttpRegisterCgiFunction("cgi/test.cgi", CgiTest) == 0) {
+ * if (HttpRegisterCgiFunction("cgi/test.cgi", CgiTest, CGI_PERM_ANY_SESSION) == 0) {
  *     puts("CGI registered.");
  *     ...
  * } else {
@@ -93,7 +107,7 @@ struct _HTTP_CGI_FUNCTION {
  *     ...
  * }
  *
- * if (HttpRegisterCgiFunction("cgi/test.cgi", NULL) == 0) {
+ * if (HttpRegisterCgiFunction("cgi/test.cgi", NULL, 0) == 0) {
  *     puts("CGI unregistered.");
  *     ...
  * } else {
@@ -115,10 +129,24 @@ struct _HTTP_CGI_FUNCTION {
  *                the same URI.
  * \param handler Pointer to the function that will be called if the given
  *                URI is requested, or NULL to unregister the CGI function.
+ * \param dPermission S-065: required permission mask for this CGI
+ *                (CGI_PERM_PREAUTH / CGI_PERM_ANY_SESSION / CGI_PERM_ADMIN
+ *                or a specific permission bit mask).
  *
  * \return 0 on success or -1 on error.
  */
-extern int HttpRegisterCgiFunction(const char *uri, HTTP_CGI_HANDLER handler);
+extern int HttpRegisterCgiFunction(const char *uri, HTTP_CGI_HANDLER handler, uint32_t dPermission);
+
+/*!
+ * \brief Query the registered permission mask of a CGI function.
+ *
+ * \param uri  Case insensitive URI of the CGI function.
+ * \param pPerm Pointer receiving the permission mask of the CGI.
+ *
+ * \return 1 if the URI is registered (mask copied to *pPerm),
+ *         0 otherwise (S-065: not registered => deny by default).
+ */
+extern int HttpCgiFunctionGetPermission(const char *uri, uint32_t *pPerm);
 
 /*!
  * \brief Default media type handler for CGI functions.

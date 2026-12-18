@@ -45,6 +45,7 @@
 #include <pro/uhttp/utils.h>
 #include <pro/uhttp/uhttpd.h>
 #include <pro/uhttp/mediatypes.h>
+#include <pro/uhttp/modules/mod_cgi_func.h> /* S-065: CGI permission table */
 
 #include <stdlib.h>
 #include <string.h>
@@ -197,8 +198,23 @@ char *HttpArgReadNext(HTTPD_SESSION *hs, long *avail)
                     hs->s_req.req_argv = cp;
                 }
                 HttpUrlUnescape(rp);
+            } else {
+                /*
+                 * S-114: EOF or broken connection - drop the remaining
+                 * claimed body length so the callers' while (avail)
+                 * loops terminate. Without this, a request whose
+                 * Content-Length exceeds the bytes actually sent spins
+                 * the handler forever (one xmalloc/xfree plus a read
+                 * per iteration over a dead socket) and permanently
+                 * consumes a web client task.
+                 */
+                *avail = 0;
             }
             xfree(buf);
+        } else {
+            /* S-114: allocation failure must terminate the caller loop
+               as well - an unchanged *avail would spin it. */
+            *avail = 0;
         }
     }
     return rp;
@@ -320,6 +336,17 @@ int HttpParseMultipartHeader(HTTPD_SESSION *hs, const char *bnd, long *avail)
     return rc;
 }
 
+/*
+ * S-077: documented sanity ceiling for the announced request body
+ * (Content-Length). The largest legitimate body is the multipart
+ * firmware/web upload - the 2 MB WEB_UPLOAD_BUFFER_SIZE plus multipart
+ * framing - so the ceiling sits at twice that. Everything above is
+ * answered with 413 before any handler runs; the tight per-consumer
+ * bounds (WEB_JSON_MAX_BODY_SIZE for JSON, the upload path for
+ * multipart) remain the primary limits.
+ */
+#define HTTP_MAX_BODY_SIZE  (4 * 1024 * 1024)
+
 int HttpParseHeader(HTTPD_SESSION *hs)
 {
     int got;
@@ -382,7 +409,10 @@ int HttpParseHeader(HTTPD_SESSION *hs)
     /* Read the remaining part of the request. */
     got = StreamReadUntilChars(hs->s_stream, "\n", " \r", buf, HTTP_MAX_REQUEST_SIZE);
     /* If no HTTP version is provided, then assume HTTP/0.9. */
-    if (strncasecmp(buf, "HTTP/", 5)) {
+    if (strncasecmp(buf, "HTTP/", 5) || ('\0' == buf[5])) {
+        /* S-097: a bare "HTTP/" used to read the version nibble from
+           uninitialized heap memory (buf[6]); it is treated as HTTP/0.9
+           now, like any request without a version. */
         hs->s_req.req_version = 0x09;
     } else {
         hs->s_req.req_version = buf[5] - '0';
@@ -429,14 +459,37 @@ int HttpParseHeader(HTTPD_SESSION *hs)
             /*
              * S-001 support: a negative Content-Length used to reach
              * IP_JSON_ParseHS() intact, where (uint16_t)-1 is 65535 - a 64 kB
-             * allocation for a one byte body. Clamp it to zero here. There is
-             * deliberately no upper bound at this level: firmware and web
-             * uploads legitimately carry multi megabyte bodies and read the
-             * same field, so the upper bound belongs to each consumer
-             * (WEB_JSON_MAX_BODY_SIZE for JSON).
+             * allocation for a one byte body. Clamp it to zero here.
              */
             if (hs->s_req.req_length < 0) {
                 hs->s_req.req_length = 0;
+            }
+            /*
+             * S-077: the documented sanity ceiling, rejected with 413
+             * before any handler runs.
+             */
+            if (hs->s_req.req_length > HTTP_MAX_BODY_SIZE) {
+                HttpSendError(hs, 413);
+                /*
+                 * HttpdClientHandler skips its per-request teardown when
+                 * the parse fails, so the strings this loop has allocated
+                 * so far are freed here. They are also NULLed, because
+                 * TlsRedirHandler does run its teardown after a failed
+                 * parse and would free them a second time. s_req was
+                 * zeroed at the top of the function, so every xfree is
+                 * safe.
+                 */
+                xfree(hs->s_req.req_url);      hs->s_req.req_url = NULL;
+                xfree(hs->s_req.req_query);    hs->s_req.req_query = NULL;
+                xfree(hs->s_req.req_encoding); hs->s_req.req_encoding = NULL;
+                xfree(hs->s_req.req_auth);     hs->s_req.req_auth = NULL;
+                xfree(hs->s_req.req_type);     hs->s_req.req_type = NULL;
+                xfree(hs->s_req.req_cookie);   hs->s_req.req_cookie = NULL;
+                xfree(hs->s_req.req_host);     hs->s_req.req_host = NULL;
+                xfree(hs->s_req.req_agent);    hs->s_req.req_agent = NULL;
+                xfree(hs->s_req.req_referer);  hs->s_req.req_referer = NULL;
+                xfree(buf);
+                return -1;
             }
         }
         else if (strcasecmp(buf, ct_Content_Type) == 0) {
@@ -538,22 +591,24 @@ void HttpdClientHandler(HTTP_STREAM *sp)
    HTTP_REQUEST *req;
    MEDIA_TYPE_ENTRY *mt;
    int err = 0;
-   
-   int   nMustRedir = 0;
-   int   nSIDEntry  = -1;
-   char *pCookie    = NULL;  
+
+   int      nMustRedir = 0;
+   int      nSIDEntry  = -1;
+   char    *pCookie    = NULL;
+   uint32_t dReqPerm   = 0;
+   int      nCgiReg    = 0;
 
    hs = xmalloc(XM_ID_WEB, sizeof(HTTPD_SESSION));
    if (hs) {
       do {
          hs->s_stream = sp;
          req = &hs->s_req;
-         
+
          if (HttpParseHeader(hs)) {
             break;
          }
          req->req_sid = WebSidParseCookie(hs->s_req.req_cookie);
-           
+
          if ((*httpd_auth_validator) (hs)) {
             err = 401;
          }
@@ -562,14 +617,20 @@ void HttpdClientHandler(HTTP_STREAM *sp)
             filename = AllocConcatStrings(HTTP_ROOT, req->req_url, NULL);
             if (filename) {
                mt = GetMediaTypeEntry(filename);
-               
+
 #if (_IP_WEB_SID_SUPPORT >= 1)
-               /* Default user and permission */   
+               /* Default user and permission */
                req->req_sid_user = NULL;
-               req->req_sid_perm = 0;  
-               
-               /* Check in case of htm/html */ 
-               if ((mt->media_subtype != NULL) && (0 == strcmp(mt->media_subtype, "html")))
+               req->req_sid_perm = 0;
+
+               /*
+                * S-057: the media type entry is checked before every
+                * dereference - the old NULL test came only after this
+                * block, so an unknown media type used to fault here
+                * (latent through the txt fallback).
+                */
+               /* Check in case of htm/html */
+               if ((mt != NULL) && (mt->media_subtype != NULL) && (0 == strcmp(mt->media_subtype, "html")))
                {
                   /* Check for a valid session id */
                   nSIDEntry = WebSidCheck(hs, req->req_sid, WEB_SID_HTTP);
@@ -581,9 +642,9 @@ void HttpdClientHandler(HTTP_STREAM *sp)
                   }
                   else
                   {
-                     req->req_sid_user = (uint8_t*)WebSidGetUser(nSIDEntry); 
+                     req->req_sid_user = (uint8_t*)WebSidGetUser(nSIDEntry);
                      req->req_sid_perm = WebSidGetPermission(nSIDEntry);
-                     
+
                      /* Here we have a vaild SID, check if access is granted */
                      if (0 == strcmp(req->req_url, "login.htm"))
                      {
@@ -599,7 +660,7 @@ void HttpdClientHandler(HTTP_STREAM *sp)
                   }
                }
                /* Check in case of cgi */
-               else if ((mt->media_subtype != NULL) && (0 == strcmp(mt->media_ext, "cgi")))
+               else if ((mt != NULL) && (mt->media_subtype != NULL) && (0 == strcmp(mt->media_ext, "cgi")))
                {
                   /* Check for a valid session id */
                   nSIDEntry = WebSidCheck(hs, req->req_sid, WEB_SID_CGI);
@@ -611,27 +672,54 @@ void HttpdClientHandler(HTTP_STREAM *sp)
                   }
                   else
                   {
-                     req->req_sid_user = (uint8_t*)WebSidGetUser(nSIDEntry); 
+                     req->req_sid_user = (uint8_t*)WebSidGetUser(nSIDEntry);
                      req->req_sid_perm = WebSidGetPermission(nSIDEntry);
-                  
-                     /* Here we have a vaild SID, check if access is granted */
-                     if (0 == strcmp(req->req_url, "cgi-bin/login.cgi"))
-                     {
-                        nMustRedir = 0;
-                     }
-                     else
-                     {
-                        if (0 == WebSidCheckAccessGranted(hs, req->req_sid, WEB_SID_CGI))
-                        {
-                           nMustRedir = 1;
-                        }
-                     }
+
+                     /*
+                       * S-065: central per-CGI permission table. Every
+                       * registered CGI carries its required permission
+                       * mask at its registration site; the check happens
+                       * here for the whole CGI namespace, deny by default
+                       * for unregistered names. CGI_PERM_PREAUTH replaces
+                       * the former hardcoded "cgi-bin/login.cgi" exception:
+                       * the SID slot must exist, but no granted session
+                       * is required for this tier.
+                       */
+                      nCgiReg  = HttpCgiFunctionGetPermission(req->req_url, &dReqPerm);
+                      if (0 == WebSidCheckAccessGranted(hs, req->req_sid, WEB_SID_CGI))
+                      {
+                         /* Session is not granted */
+                         if ((0 != nCgiReg) && (CGI_PERM_PREAUTH == dReqPerm))
+                         {
+                            /* Pre-auth CGI: SID slot valid, granted not needed */
+                            nMustRedir = 0;
+                         }
+                         else
+                         {
+                            nMustRedir = 1;
+                         }
+                      }
+                      else if (0 == nCgiReg)
+                      {
+                         /* S-065: deny by default - CGI not registered */
+                         nMustRedir = 2;
+                      }
+                      else if ((CGI_PERM_PREAUTH != dReqPerm) &&
+                               ((req->req_sid_perm & dReqPerm) != dReqPerm))
+                      {
+                         /* S-065: required permission bits missing */
+                         nMustRedir = 2;
+                      }
+                      else
+                      {
+                         nMustRedir = 0;
+                      }
                   }
                }
                else
                {
                   /* Only the following media_ext must not be checked */
-                  if (ExtIsPublic(mt->media_ext) != 0)
+                  if ((mt != NULL) && (ExtIsPublic(mt->media_ext) != 0))
                   {
                      /* This is an allowed extension, and must not be checked */
                   }
@@ -645,49 +733,54 @@ void HttpdClientHandler(HTTP_STREAM *sp)
                }
 #else
                (void)nSIDEntry;
-               req->req_sid_perm = 0xFFFFFFFF;               
+               req->req_sid_perm = 0xFFFFFFFF;
 #endif /* (_IP_WEB_SID_SUPPORT >= 1) */
-     
+
                if (0 == nMustRedir)
-               {
-                  if (mt == NULL) {
-                     err = 404;
-                  } else {
-                     err = mt->media_handler(hs, mt, filename);
-                  }
-               }
-               else
-               {
-#if (_IP_WEB_API_SUPPORT >= 1)               
-                  /* 
+                {
+                   if (mt == NULL) {
+                      err = 404;
+                   } else {
+                      err = mt->media_handler(hs, mt, filename);
+                   }
+                }
+                else if (2 == nMustRedir)
+                {
+                   /*
+                    * S-065: permission tier denied or unregistered CGI -
+                    * same response shape as the in-handler denials.
+                    */
+                   HttpSendRedirection(hs, 303, "/403.htm", NULL);
+                }
+                else
+                {
+                #if (_IP_WEB_API_SUPPORT >= 1)
+                  /*
                    * Special check for the API interface with SID support. Why for SID?
                    * Becasue with SID the variable nMustRedir can be 1.
                    */
                   char *data = strstr(filename, ":api/");
-                  
+
                   if (data != NULL)
                   {
-                     /* Make a direct API call */ 
+                     /* Make a direct API call */
                      err = HttpApiFunctionHandler(hs, mt, data+5);
                   }
                   else
-#endif                  
+#endif
                   {
                      if (pCookie != NULL)
                      {
-                        /* The NONCE was created with the cookie too */
-                        HttpSendRedirectionCookie(hs, pCookie, 303, "/login.htm", NULL);      
+                        HttpSendRedirectionCookie(hs, pCookie, 303, "/login.htm", NULL);
                         xfree(pCookie);
-                     }    
+                     }
                      else
                      {
-                        /* A new NONCE must be created for a new login */
-                        WebSidCreateNonce(hs);  
                         HttpSendRedirection(hs, 303, "/login.htm", NULL);
-                     }   
-                  }                     
+                     }
+                  }
                }
-               
+
                xfree(filename);
             } else {
                err = 404;
@@ -712,12 +805,12 @@ void HttpdClientHandler(HTTP_STREAM *sp)
          xfree(req->req_bnd_type);
          xfree(req->req_sid);
          xfree(req->req_sid_user);
-         
+
          /*
           * There are currently problems with the "KEEP_ALIVE" option. Here the strm_ibuf
           * still contains old data and the new data has been added at the end of the old
-          * data. The problem can be fixed by resetting strm_ipos and strm_ilen. However, 
-          * based on the current state of knowledge, it cannot be said whether this is the 
+          * data. The problem can be fixed by resetting strm_ipos and strm_ilen. However,
+          * based on the current state of knowledge, it cannot be said whether this is the
           * right solution.
           */
          if (HTTP_CONN_KEEP_ALIVE == req->req_connection)
@@ -860,17 +953,65 @@ static char *GetRedirectHost (HTTPD_SESSION *hs, char *pBuffer, size_t Size)
    return(pHost);
 } /* GetRedirectHost */
 
-void TlsRedirHandler(HTTP_STREAM *sp)
+/*
+ * S-028: the product fail-closed handler. While TLS is not confirmed up
+ * (gWebsTlsOk == 0 - covering a failed InitTls as well as the boot window
+ * before IP_WEBS_SSLStart), every cleartext request on port 80 is answered
+ * with the fixed 503 error page: no GUI, no CGI, no credentials and no
+ * sessions are processed on this path. Bench builds keep the old
+ * cleartext GUI fallback under IP_WEBS_TLS_FAIL_OPEN.
+ */
+void TlsErrorPageHandler(HTTP_STREAM *sp)
 {
    HTTPD_SESSION *hs;
    HTTP_REQUEST *req;
-   
+
    hs = xmalloc(XM_ID_WEB, sizeof(HTTPD_SESSION));
    if (hs) {
       do {
          hs->s_stream = sp;
          req = &hs->s_req;
-         
+
+         if (HttpParseHeader(hs) == 0) {
+            /* S-028: the fixed 503 error page; the response forces the
+               connection closed and S-095 carries the correct
+               Content-Length. */
+            HttpSendError(hs, 503);
+            s_flush(sp);
+         }
+         xfree(req->req_url);
+         xfree(req->req_query);
+         xfree(req->req_argp);
+         xfree(req->req_argn);
+         xfree(req->req_realm);
+         xfree(req->req_type);
+         xfree(req->req_cookie);
+         xfree(req->req_auth);
+         xfree(req->req_agent);
+         xfree(req->req_referer);
+         xfree(req->req_host);
+         xfree(req->req_encoding);
+         xfree(req->req_bnd_dispo);
+         xfree(req->req_bnd_type);
+         xfree(req->req_sid);
+         xfree(req->req_sid_user);
+      } while(req->req_connection == HTTP_CONN_KEEP_ALIVE);
+
+      xfree(hs);
+   }
+}
+
+void TlsRedirHandler(HTTP_STREAM *sp)
+{
+   HTTPD_SESSION *hs;
+   HTTP_REQUEST *req;
+
+   hs = xmalloc(XM_ID_WEB, sizeof(HTTPD_SESSION));
+   if (hs) {
+      do {
+         hs->s_stream = sp;
+         req = &hs->s_req;
+
          if (HttpParseHeader(hs) == 0) {
             char   HostBuffer[64];
             char  *pHost;

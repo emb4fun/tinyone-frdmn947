@@ -1,33 +1,33 @@
 /**************************************************************************
-*  Copyright (c) 2015-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2015 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
-*  Redistribution and use in source and binary forms, with or without 
-*  modification, are permitted provided that the following conditions 
+*  Redistribution and use in source and binary forms, with or without
+*  modification, are permitted provided that the following conditions
 *  are met:
-*  
-*  1. Redistributions of source code must retain the above copyright 
+*
+*  1. Redistributions of source code must retain the above copyright
 *     notice, this list of conditions and the following disclaimer.
 *
 *  2. Redistributions in binary form must reproduce the above copyright
-*     notice, this list of conditions and the following disclaimer in the 
+*     notice, this list of conditions and the following disclaimer in the
 *     documentation and/or other materials provided with the distribution.
 *
-*  3. Neither the name of the author nor the names of its contributors may 
-*     be used to endorse or promote products derived from this software 
+*  3. Neither the name of the author nor the names of its contributors may
+*     be used to endorse or promote products derived from this software
 *     without specific prior written permission.
 *
-*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS 
-*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT 
-*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS 
-*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL 
-*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, 
-*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
-*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS 
-*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED 
-*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, 
-*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF 
-*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
+*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 *  SUCH DAMAGE.
 *
 ***************************************************************************
@@ -89,7 +89,7 @@ typedef struct _tnp_list
 /*  Definition of all local Data                                         */
 /*=======================================================================*/
 
-/* 
+/*
  * Some TASK variables like stack and task control block.
  */
 static OS_STACK (TNPStack, TASK_IP_TNP_STK_SIZE);
@@ -124,17 +124,17 @@ static void Add2List (uint8_t *pMACAddress, uint32_t dIPAddress, uint32_t dVersi
 {
    uint16_t wIndex;
    uint16_t wAvailable = FALSE;
-   
+
    /* Check if entry is still in the list */
    for (wIndex=0; wIndex<MAX_TNP_LIST_ENTRY; wIndex++)
    {
       if (TNPList[wIndex].dIPAddress == dIPAddress)
       {
          wAvailable = TRUE;
-         break;   
+         break;
       }
    }
-   
+
    if (FALSE == wAvailable)
    {
       /* The entry is not in the list, add it if possible */
@@ -145,27 +145,64 @@ static void Add2List (uint8_t *pMACAddress, uint32_t dIPAddress, uint32_t dVersi
          {
             /* Copy MAC address */
             memcpy(TNPList[wIndex].bMACAddress, pMACAddress, 6);
-         
+
             /* Copy IP address */
             TNPList[wIndex].dIPAddress = dIPAddress;
-            
+
             /* Copy FW version */
             TNPList[wIndex].dFWVersion = dVersion;
-         
-            /* Copy Name, ignore source len, copy max size of dest */
-            memcpy(TNPList[wIndex].Name, pName, TNP_MAX_NAME_LEN);
-            
-            /* Copy Loccation, ignore source len, copy max size of dest */
-            memcpy(TNPList[wIndex].Location, pLoc, TNP_MAX_LOCATION_LEN);
-            
-            /* Copy mDNS, ignore source len, copy max size of dest */
-            memcpy(TNPList[wIndex].MDNSName, pMDNS, TNP_MAX_MDNS_NAME_LEN);
+
+            /* S-094: copy one byte less and terminate - pName is a
+             * TNP packet field the sender need not terminate. */
+            strncpy(TNPList[wIndex].Name, pName, TNP_MAX_NAME_LEN - 1);
+            TNPList[wIndex].Name[TNP_MAX_NAME_LEN - 1] = 0;
+
+            /* S-094: copy one byte less and terminate (pLoc: packet field). */
+            strncpy(TNPList[wIndex].Location, pLoc, TNP_MAX_LOCATION_LEN - 1);
+            TNPList[wIndex].Location[TNP_MAX_LOCATION_LEN - 1] = 0;
+
+            /* S-094: copy one byte less and terminate (pMDNS: packet field). */
+            strncpy(TNPList[wIndex].MDNSName, pMDNS, TNP_MAX_MDNS_NAME_LEN - 1);
+            TNPList[wIndex].MDNSName[TNP_MAX_MDNS_NAME_LEN - 1] = 0;
             break;
          }
       }
-   }      
-   
+   }
+
 } /* Add2List */
+
+/*************************************************************************/
+/*  TNPFieldIsSafe                                                       */
+/*                                                                       */
+/*  S-115: a TNP packet field is accepted into the device list only if    */
+/*  it contains no control character and no HTML-dangerous character -   */
+/*  the fields are stored verbatim and rendered into the device list     */
+/*  pages, and the page CSP allows inline handlers.                       */
+/*                                                                       */
+/*  In    : pField                                                       */
+/*  Out   : none                                                         */
+/*  Return: 1 = safe / 0 = rejected                                      */
+/*************************************************************************/
+static int TNPFieldIsSafe (const char *pField)
+{
+   int           nSafe = 1;
+   unsigned char c;
+
+   if (pField != NULL)
+   {
+      while ((c = (unsigned char)*pField++) != 0)
+      {
+         if ((c < 0x20) || (c == 0x7F) ||
+             (c == '<') || (c == '>') || (c == '"'))
+         {
+            nSafe = 0;
+            break;
+         }
+      }
+   }
+
+   return(nSafe);
+}
 
 /*************************************************************************/
 /*  Name  : InitList                                                     */
@@ -181,20 +218,20 @@ static void InitList (void)
    uint32_t IPAddr1  = IP_IF_AddrGet(0);
 #if (ETH_MAX_IFACE == 2)
    uint32_t IPAddr2  = IP_IF_AddrGet(1);
-#endif   
+#endif
    uint32_t FWVersion;
 
    /* Build version */
    FWVersion = PROJECT_VER_NUMBER;  /*lint !e845*/
-   
+
    /* Clear the list */
    memset(TNPList, 0x00, sizeof(TNPList));
-   
+
    /* Add itself to the list */
    Add2List(MyMACAddress, IPAddr1, FWVersion, Name, Location, MDNSName);
 #if (ETH_MAX_IFACE == 2)
    Add2List(MyMACAddress2, IPAddr2, FWVersion, Name, Location, MDNSName);
-#endif   
+#endif
 
 } /* InitList */
 
@@ -216,53 +253,53 @@ static void SendRequest (uint8_t bIface)
    struct sockaddr_in Dest;
    IP_TNP_INFO        TNPInfo;
    struct ifreq       if_bind;
-  
-   /* Create the socket */ 
+
+   /* Create the socket */
    Socket = socket(AF_INET, SOCK_DGRAM, 0);
    if (Socket != SOCKET_ERROR)
    {
       /* Change option to BROADCAST */
       nOptionValue = TRUE;
       setsockopt(Socket, SOL_SOCKET, SO_BROADCAST, (void *)&nOptionValue, sizeof(int));
-      
+
       if (0 == bIface)
       {
-         strncpy(if_bind.ifr_name, "en0", IFNAMSIZ);   
+         strncpy(if_bind.ifr_name, "en0", IFNAMSIZ);
       }
 #if (ETH_MAX_IFACE == 2)
       else
       {
-         strncpy(if_bind.ifr_name, "en1", IFNAMSIZ);   
+         strncpy(if_bind.ifr_name, "en1", IFNAMSIZ);
       }
-#endif      
+#endif
       Err = setsockopt(Socket, SOL_SOCKET, SO_BINDTODEVICE, (char *)&if_bind,  sizeof(if_bind)); /*lint !e645*/
       TAL_ASSERT(0 == Err);
-    
+
       /* Set address and port for the socket */
       Dest.sin_addr.s_addr = INADDR_BROADCAST;
       Dest.sin_port        = htons(TNP_UDP_PORT);
       Dest.sin_family      = AF_INET;
-    
+
       /* Setup SIPSetup structure */
       memset(&TNPInfo, 0x00, sizeof(IP_TNP_INFO));
-  
+
       TNPInfo.dMagic1  = TNP_HEADER_MAGIC_1;
       TNPInfo.dMagic2  = TNP_HEADER_MAGIC_2;
       TNPInfo.wSize    = sizeof(IP_TNP_INFO);
       TNPInfo.wVersion = TNP_HEADER_VERSION;
-    
+
       /* Send the packet */
-      nResult = sendto(Socket, (const char *)&TNPInfo, sizeof(IP_TNP_INFO), 0, 
-                       (struct sockaddr *)&Dest, sizeof(struct sockaddr)); /*lint !e740*/    
-                       
+      nResult = sendto(Socket, (const char *)&TNPInfo, sizeof(IP_TNP_INFO), 0,
+                       (struct sockaddr *)&Dest, sizeof(struct sockaddr)); /*lint !e740*/
+
       if (nResult != (int)sizeof(IP_TNP_INFO))
       {
-         TAL_FAILED();  
+         TAL_FAILED();
       }
-    
+
       /* Close the socket */
-      closesocket(Socket);    
-   }   
+      closesocket(Socket);
+   }
 } /* SendRequest */
 
 /*************************************************************************/
@@ -285,25 +322,25 @@ static void SendResponse (uint8_t bIface)
    IP_TNP_INFO        TNPInfo;
    uint32_t           IPAddr;
    struct ifreq       if_bind;
-  
-   /* Create the socket */ 
+
+   /* Create the socket */
    Socket = socket(AF_INET, SOCK_DGRAM, 0);
    if (Socket != SOCKET_ERROR)
    {
       /* Change option to BROADCAST */
       nOptionValue = TRUE;
       setsockopt(Socket, SOL_SOCKET, SO_BROADCAST, (void *)&nOptionValue, sizeof(int));
-      
+
       if (0 == bIface)
       {
-         strncpy(if_bind.ifr_name, "en0", IFNAMSIZ);   
+         strncpy(if_bind.ifr_name, "en0", IFNAMSIZ);
       }
 #if (ETH_MAX_IFACE == 2)
       else
       {
-         strncpy(if_bind.ifr_name, "en1", IFNAMSIZ);   
+         strncpy(if_bind.ifr_name, "en1", IFNAMSIZ);
       }
-#endif      
+#endif
       Err = setsockopt(Socket, SOL_SOCKET, SO_BINDTODEVICE, (char *)&if_bind,  sizeof(if_bind)); /*lint !e645*/
       TAL_ASSERT(0 == Err);
 
@@ -311,10 +348,10 @@ static void SendResponse (uint8_t bIface)
       Dest.sin_addr.s_addr = INADDR_BROADCAST;
       Dest.sin_port        = htons(TNP_UDP_PORT);
       Dest.sin_family      = AF_INET;
-    
+
       /* Setup SIPSetup structure */
       memset(&TNPInfo, 0x00, sizeof(IP_TNP_INFO));
-  
+
       TNPInfo.dMagic1  = TNP_HEADER_MAGIC_1;
       TNPInfo.dMagic2  = TNP_HEADER_MAGIC_2;
       TNPInfo.wSize    = sizeof(IP_TNP_INFO);
@@ -328,11 +365,11 @@ static void SendResponse (uint8_t bIface)
       else
       {
          TNPInfo.bMode = TNP_SETUP_RESPONSE;
-      }         
-      
+      }
+
       TNPInfo.bUseDHCP = (1 == etc_IPDhcpIsUsed()) ? 1 : 0;
-  
-      for(bIndex=0; bIndex<6; bIndex++) 
+
+      for(bIndex=0; bIndex<6; bIndex++)
       {
          if(0 == bIface)
          {
@@ -341,53 +378,53 @@ static void SendResponse (uint8_t bIface)
          else
          {
             TNPInfo.bMACAddress[bIndex] = MyMACAddress2[bIndex];
-         }   
+         }
       }
-    
+
       IPAddr = IP_IF_AddrGet(bIface);
-      
+
       TNPInfo.dAddress   = htonl(IPAddr);
       TNPInfo.dMask      = htonl(IP_IF_MaskGet(bIface));
       TNPInfo.dGateway   = htonl(IP_IF_GWGet(bIface));
       TNPInfo.dFWVersion = PROJECT_VER_NUMBER;  /*lint !e845*/
-            
-      if (strlen(Name) <= TNP_NAME_LEN) 
+
+      if (strlen(Name) <= TNP_NAME_LEN)
       {
-         memcpy(TNPInfo.Name, Name, strlen(Name));  
+         memcpy(TNPInfo.Name, Name, strlen(Name));
       }
-    
-      if (strlen(Location) <= TNP_LOCATION_LEN) 
+
+      if (strlen(Location) <= TNP_LOCATION_LEN)
       {
-         memcpy(TNPInfo.Location, Location, strlen(Location));  
+         memcpy(TNPInfo.Location, Location, strlen(Location));
       }
-      
+
       if ((MDNSName[0] != 0) && (strlen(MDNSName) <= TNP_MDNS_NAME_LEN))
       {
-         memcpy(TNPInfo.MDNSName, MDNSName, strlen(MDNSName));  
+         memcpy(TNPInfo.MDNSName, MDNSName, strlen(MDNSName));
       }
-      
-    
-      /* 
+
+
+      /*
        * Wait before sending the response.
        * We get problem if all devices on the network
        * send the response at the same time. Therefore
        * a delay is needed. Here we use the low byte of the
        * IP address and divide it by 2. This is now the delay.
-       * Using the IP address should be prevent that all the 
+       * Using the IP address should be prevent that all the
        * devices calculated the same delay.
        */
       IPAddr &= 0x00FF;
       IPAddr = IPAddr >> 1;
-      OS_TimeDly(OS_MS_2_TICKS((uint16_t)IPAddr));    
-    
+      OS_TimeDly(OS_MS_2_TICKS((uint16_t)IPAddr));
+
       /* Send the packet */
-      nResult = sendto(Socket, (const char *)&TNPInfo, sizeof(IP_TNP_INFO), 0, 
-                       (struct sockaddr *)&Dest, sizeof(struct sockaddr)); /*lint !e740*/    
-                       
+      nResult = sendto(Socket, (const char *)&TNPInfo, sizeof(IP_TNP_INFO), 0,
+                       (struct sockaddr *)&Dest, sizeof(struct sockaddr)); /*lint !e740*/
+
       (void)nResult;
-    
+
       /* Close the socket */
-      closesocket(Socket);    
+      closesocket(Socket);
    }
 } /* SendResponse */
 
@@ -404,95 +441,109 @@ static void HandleResponse (IP_TNP_INFO *pTNPSetupIn, struct sockaddr_in *pSourc
 {
    char IPAddress[16];
    /* We do not need to check the parameters here */
-   
+
    switch (pTNPSetupIn->bMode)
    {
       case TNP_SETUP_REQUEST:
       {
-         /* 
+         /*
           * An other note from the network had send a request.
-          * Now we must send the response to the network. Even we 
-          * can use the request to clear the SIP list, and use all 
-          * response's we receive to build the new SIP list. 
+          * Now we must send the response to the network. Even we
+          * can use the request to clear the SIP list, and use all
+          * response's we receive to build the new SIP list.
           */
-         
-         /* Send our response */         
+
+         /* Send our response */
          SendResponse(bIface);
-         
+
          /* Init the SIP list */
          InitList();
-         
+
 #if 0 //!defined(TAL_NO_DEBUG)
          htoa(htonl(pSource->sin_addr.s_addr), IPAddress, sizeof(IPAddress));
          TAL_DEBUG(TAL_DBG_TNP, "TNP: Request from: %s", IPAddress);
-#endif         
+#endif
          break;
       }
-      
+
       case TNP_SETUP_RESPONSE:
       case TNP_SETUP_RESPONSE_ES:
       {
-         Add2List(pTNPSetupIn->bMACAddress, 
-                  htonl(pTNPSetupIn->dAddress),
-                  pTNPSetupIn->dFWVersion,
-                  pTNPSetupIn->Name,
-                  pTNPSetupIn->Location,
-                  pTNPSetupIn->MDNSName);
-                  
+         /*
+          * S-115: reject list entries with HTML-dangerous or control
+          * characters in their packet fields - one unauthenticated UDP
+          * datagram used to land them verbatim in the device list pages.
+          */
+         if ((TNPFieldIsSafe(pTNPSetupIn->Name)     != 0) &&
+             (TNPFieldIsSafe(pTNPSetupIn->Location) != 0) &&
+             (TNPFieldIsSafe(pTNPSetupIn->MDNSName) != 0))
+         {
+            Add2List(pTNPSetupIn->bMACAddress,
+                     htonl(pTNPSetupIn->dAddress),
+                     pTNPSetupIn->dFWVersion,
+                     pTNPSetupIn->Name,
+                     pTNPSetupIn->Location,
+                     pTNPSetupIn->MDNSName);
+         }
+
 #if 0 //!defined(TAL_NO_DEBUG)
          htoa(htonl(pSource->sin_addr.s_addr), IPAddress, sizeof(IPAddress));
          TAL_DEBUG(TAL_DBG_TNP, "TNP: Response from: %s", IPAddress);
-#endif         
+#endif
          break;
       }
 
       case TNP_SETUP_SET:
       {
          NVM_IP IP;
-         
+
 #if 0 //!defined(TAL_NO_DEBUG)
          htoa(htonl(pSource->sin_addr.s_addr), IPAddress, sizeof(IPAddress));
          TAL_DEBUG(TAL_DBG_TNP, "TNP: Setup from: %s", IPAddress);
-#endif         
-         
+#endif
+
          /* Check if this is a command for us */
          if( (1 == etc_IPTnpIsES()) && (0 == memcmp(pTNPSetupIn->bMACAddress, MyMACAddress, 6)) )
          {
             /* Check for "resetcfg" command */
-            if (0 == strcmp(pTNPSetupIn->Location, "resetcfg"))
+            /*
+             * S-018: bounded compare - the packet field need not be
+             * NUL-terminated, the plain strcmp could read past it.
+             */
+            if (0 == strncmp(pTNPSetupIn->Location, "resetcfg", TNP_MAX_LOCATION_LEN))
             {
                nvm_Reset();
             }
             else
             {
-               /* Save the new values in the Fram */   
+               /* Save the new values in the Fram */
                nvm_IPUseDHCPSet(pTNPSetupIn->bUseDHCP);
                nvm_IPGet(&IP);
-               
+
                IP.dIPAddr  = ntohl(pTNPSetupIn->dAddress);
                IP.dNETMask = ntohl(pTNPSetupIn->dMask);
                IP.dGWAddr  = ntohl(pTNPSetupIn->dGateway);
                memcpy(IP.Location, pTNPSetupIn->Location, NVM_IP_LOC_LEN);
-               
+
                nvm_IPSet(&IP);
                nvm_Write();
-            }      
-            
+            }
+
             OS_TimeDly(2000);
-                              
-            /* Now we need a reset */                                    
+
+            /* Now we need a reset */
             tal_CPUReboot();
-         }   
+         }
          break;
       }
-      
+
       default:
       {
          /* Do noting */
          break;
       }
    }
-   
+
    (void)IPAddress;
    (void)pSource;
 
@@ -514,20 +565,26 @@ static void TNPTask (void *arg)
    int                Socket_2;
    struct sockaddr_in Server;
    struct sockaddr_in Source;
-   int                SourceLen;  
-   IP_TNP_INFO        TNPInfo; 
+   int                SourceLen;
+   IP_TNP_INFO        TNPInfo;
    struct ifreq       if_bind;
 
    (void)arg;
-   
+
    IP_IF_MACGet(0, MyMACAddress,  sizeof(MyMACAddress));
-   
+
 #if (ETH_MAX_IFACE == 2)
    IP_IF_MACGet(1, MyMACAddress2, sizeof(MyMACAddress));
-#endif   
-   
-   memcpy(Name,     etc_ShortNameGet(), TNP_MAX_NAME_LEN);
-   memcpy(Location, etc_LocationGet(),  TNP_MAX_LOCATION_LEN);
+#endif
+
+   /* S-094: bounded, terminating copies - the sources are C strings
+    * (the 8-byte project name literal, the 16-byte location array),
+    * so the fixed TNP_MAX_*_LEN reads ran past the end of the source
+    * objects (9 resp. 1 byte, undefined behavior). */
+   strncpy(Name,     etc_ShortNameGet(), sizeof(Name) - 1);
+   Name[sizeof(Name) - 1] = 0;
+   strncpy(Location, etc_LocationGet(), sizeof(Location) - 1);
+   Location[sizeof(Location) - 1] = 0;
 
    /* Wait that the IP interface is ready for use */
    while (0 == IP_IF_IsReady(IFACE_ANY))
@@ -537,50 +594,50 @@ static void TNPTask (void *arg)
 
    /* Wait some time for the external switch */
    OS_TimeDly(DELAY_AFTER_LINK_MS);
-   
+
    /* Clear the SIP list */
    InitList();
-   
+
    /* Create socket */
    Socket = socket(AF_INET, SOCK_DGRAM, 0);
    TAL_ASSERT(Socket != SOCKET_ERROR);
-   
+
    /* Receive broadcast messages too */
    Optval = 1;
    Err = setsockopt(Socket, SOL_SOCKET, SO_BROADCAST, &Optval, sizeof(Optval));
    TAL_ASSERT(0 == Err);
-   
-   /* Set receive timeout */   
+
+   /* Set receive timeout */
    Optval = SOCKET_RCVTIMEO_MS;
    Err = setsockopt(Socket, SOL_SOCKET, SO_RCVTIMEO, &Optval, sizeof(Optval));
    TAL_ASSERT(0 == Err);
-   
-   /* Use SO_REUSEADDR */   
+
+   /* Use SO_REUSEADDR */
    Optval = 1;
    Err = setsockopt(Socket, SOL_SOCKET, SO_REUSEADDR, &Optval, sizeof(Optval));
    TAL_ASSERT(0 == Err);
-   
+
 #if (ETH_MAX_IFACE == 2)
    /* Create socket */
    Socket_2 = socket(AF_INET, SOCK_DGRAM, 0);
    TAL_ASSERT(Socket_2 != SOCKET_ERROR);
-   
+
    /* Receive broadcast messages too */
    Optval = 1;
    Err = setsockopt(Socket_2, SOL_SOCKET, SO_BROADCAST, &Optval, sizeof(Optval));
    TAL_ASSERT(0 == Err);
-   
-   /* Set receive timeout */   
+
+   /* Set receive timeout */
    Optval = SOCKET_RCVTIMEO_MS;
    Err = setsockopt(Socket_2, SOL_SOCKET, SO_RCVTIMEO, &Optval, sizeof(Optval));
    TAL_ASSERT(0 == Err);
-   
-   /* Use SO_REUSEADDR */   
+
+   /* Use SO_REUSEADDR */
    Optval = 1;
    Err = setsockopt(Socket_2, SOL_SOCKET, SO_REUSEADDR, &Optval, sizeof(Optval));
    TAL_ASSERT(0 == Err);
 #endif
-   
+
    /* Assign a name (port) to an unnamed socket */
    Server.sin_addr.s_addr = INADDR_ANY;
    Server.sin_port        = htons(TNP_UDP_PORT);
@@ -589,7 +646,7 @@ static void TNPTask (void *arg)
    Err = bind(Socket, (struct sockaddr *)&Server, sizeof(Server)); /*lint !e740*/
    TAL_ASSERT(0 == Err);
 
-   strncpy(if_bind.ifr_name, "en0", IFNAMSIZ);   
+   strncpy(if_bind.ifr_name, "en0", IFNAMSIZ);
    Err = setsockopt(Socket, SOL_SOCKET, SO_BINDTODEVICE, (char *)&if_bind,  sizeof(if_bind));
    TAL_ASSERT(0 == Err);
 
@@ -597,17 +654,17 @@ static void TNPTask (void *arg)
    Err = bind(Socket_2, (struct sockaddr *)&Server, sizeof(Server)); /*lint !e740*/
    TAL_ASSERT(0 == Err);
 
-   strncpy(if_bind.ifr_name, "en1", IFNAMSIZ);   
+   strncpy(if_bind.ifr_name, "en1", IFNAMSIZ);
    Err = setsockopt(Socket_2, SOL_SOCKET, SO_BINDTODEVICE, (char *)&if_bind,  sizeof(if_bind));
    TAL_ASSERT(0 == Err);
 #endif
-   
 
-   /* 
-    * At this point the ServerSocket is 
-    * created an can be used 
+
+   /*
+    * At this point the ServerSocket is
+    * created an can be used
     */
-    
+
    /* Send "hello" to the network */
    SendResponse(0);
    OS_TimeDly(OS_MS_2_TICKS(500));
@@ -619,13 +676,13 @@ static void TNPTask (void *arg)
    OS_TimeDly(OS_MS_2_TICKS(500));
    SendResponse(1);
    OS_TimeDly(OS_MS_2_TICKS(500));
-#endif   
-   
+#endif
+
    /* Request information from the network */
    SendRequest(0);
 #if (ETH_MAX_IFACE == 2)
    SendRequest(1);
-#endif   
+#endif
 
    TnpReady = 1;
 
@@ -634,7 +691,7 @@ static void TNPTask (void *arg)
       SourceLen = sizeof(Source);
       Size = recvfrom(Socket, (uint8_t*)&TNPInfo, sizeof(TNPInfo), 0,
                       (struct sockaddr *)&Source, (socklen_t*)&SourceLen); /*lint !e740*/
-                      
+
       if( (Size             == sizeof(IP_TNP_INFO)) &&   /*lint !e737*/
           (TNPInfo.dMagic1  == TNP_HEADER_MAGIC_1)  &&
           (TNPInfo.dMagic2  == TNP_HEADER_MAGIC_2)  &&
@@ -648,7 +705,7 @@ static void TNPTask (void *arg)
       SourceLen = sizeof(Source);
       Size = recvfrom(Socket_2, (uint8_t*)&TNPInfo, sizeof(TNPInfo), 0,
                       (struct sockaddr *)&Source, (socklen_t*)&SourceLen); /*lint !e740*/
-                      
+
       if( (Size             == sizeof(IP_TNP_INFO)) &&   /*lint !e737*/
           (TNPInfo.dMagic1  == TNP_HEADER_MAGIC_1)  &&
           (TNPInfo.dMagic2  == TNP_HEADER_MAGIC_2)  &&
@@ -660,7 +717,7 @@ static void TNPTask (void *arg)
 #else
       (void)Socket_2; /*lint !e530*/
 #endif
-      
+
    }
 
 } /* TNPTask */
@@ -683,12 +740,12 @@ void IP_TNP_Start (void)
    if (0 == TnpInUse)
    {
       TnpInUse = 1;
-      
+
       /* Create the TNP Server task */
       OS_TaskCreate(&TCBTNP, TNPTask, NULL, TASK_IP_TNP_PRIORITY,
                     TNPStack, TASK_IP_TNP_STK_SIZE, "TNP");
-   }   
-   
+   }
+
 } /* IP_TNP_Start */
 
 /*************************************************************************/
@@ -727,7 +784,7 @@ int IP_TNP_IsES (void)
 int IP_TNP_DeviceGet (uint32_t index, IP_TNP_INFO *pInfo)
 {
    int Result = -1;
-   
+
    if (index < MAX_TNP_LIST_ENTRY)
    {
       if( (pInfo != NULL) && (TNPList[index].dIPAddress != 0) )
@@ -738,11 +795,11 @@ int IP_TNP_DeviceGet (uint32_t index, IP_TNP_INFO *pInfo)
          memcpy(pInfo->Name, TNPList[index].Name, TNP_MAX_NAME_LEN);
          memcpy(pInfo->Location, TNPList[index].Location, TNP_MAX_LOCATION_LEN);
          memcpy(pInfo->MDNSName, TNPList[index].MDNSName, TNP_MAX_MDNS_NAME_LEN);
-         
-         Result = 0; 
+
+         Result = 0;
       }
    }
-   
+
    return(Result);
 } /* IP_TNP_DeviceGet */
 
@@ -758,23 +815,23 @@ int IP_TNP_DeviceGet (uint32_t index, IP_TNP_INFO *pInfo)
 int IP_TNP_DeviceFind (char *pDevice, uint32_t *pAddr)
 {
    int Result = -1;
-   
+
    if( (pDevice != NULL ) && (pAddr != NULL) )
    {
       *pAddr = 0;
-      
+
       for (int index = 0; index < MAX_TNP_LIST_ENTRY; index++)
       {
          if( (TNPList[index].dIPAddress != 0) && (0 == strcmp(TNPList[index].Name, pDevice)) )
          {
             *pAddr = TNPList[index].dIPAddress;
-         
+
             Result = 0;
             break;
          }
       }
-   }      
-   
+   }
+
    return(Result);
 } /* IP_TNP_DeviceFind */
 
@@ -796,15 +853,15 @@ void IP_TNP_SendRequest (uint8_t bIface)
    {
       /* Send the request to the network */
       SendRequest(bIface);
-   
-      /* 
-       * Send the response to the network too, because with the request 
-       * before the list is cleared in all other nodes. And with the 
+
+      /*
+       * Send the response to the network too, because with the request
+       * before the list is cleared in all other nodes. And with the
        * response here, the other one can add us again.
        */
-      SendResponse(bIface); 
-   }      
-   
+      SendResponse(bIface);
+   }
+
 } /* IP_TNP_SendRequest */
 
 /*************************************************************************/
@@ -825,11 +882,11 @@ void IP_TNP_DHCPCallbackBound (uint8_t bIface)
       OS_TimeDly(OS_MS_2_TICKS(500));
       SendResponse(bIface);
       OS_TimeDly(OS_MS_2_TICKS(500));
-      
+
       /* Request information from the network */
       SendRequest(bIface);
-   }      
-   
+   }
+
 } /* IP_TNP_DHCPCallbackBound */
 
 /*************************************************************************/
@@ -844,9 +901,9 @@ void IP_TNP_DHCPCallbackBound (uint8_t bIface)
 void IP_TNP_SetName (char *pName, uint8_t bLen)
 {
    (void)bLen;
-   
+
    snprintf(MDNSName, sizeof(MDNSName), "%s.local", pName);
-   
+
 } /* IP_TNP_SetName */
 
 #else

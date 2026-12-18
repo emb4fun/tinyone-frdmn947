@@ -72,11 +72,20 @@ int HttpRegisterRedir(const char *uri, const char *redir, int response)
     for (cur = ISC_LIST_HEAD(locationList); cur; cur = ISC_LIST_NEXT(cur, loc_link)) {
         i = strcasecmp(cur->loc_uri, uri);
         if (i == 0) {
+            char *pNewRedir;
             /* If uri is equal, override current redirection */
-            xfree(cur->loc_redir);            /* Clear old redir */
-            cur->loc_redir = xstrdup(XM_ID_WEB, redir);  /* Use new redirect */
-            cur->loc_response = response;    /* Use new response */
-            rc = 0;
+            pNewRedir = xstrdup(XM_ID_WEB, redir);
+            if (pNewRedir) {
+                /*
+                 * S-100: swap only after the copy succeeded - the old
+                 * code freed the old target first and left a NULL
+                 * loc_redir in the list on allocation failure.
+                 */
+                xfree(cur->loc_redir);            /* Clear old redir */
+                cur->loc_redir = pNewRedir;       /* Use new redirect */
+                cur->loc_response = response;     /* Use new response */
+                rc = 0;
+            }
             break;
         }
         if (i < 0) {

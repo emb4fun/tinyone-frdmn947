@@ -77,8 +77,17 @@ static char *skip_spaces(const char *str)
  */
 static char *parse_digits(const char *str, int *val)
 {
+    int digits = 0;
+
     *val = 0;
     while (isdigit((unsigned char)*str)) {
+        /* S-124: cap the digit run at nine digits (999999999 < INT_MAX) -
+           an attacker-controlled header like If-Modified-Since could
+           overflow the int accumulation (undefined behaviour) with a
+           long digit run. */
+        if (++digits > 9) {
+            break;
+        }
         *val *= 10;
         *val += *str++ - '0';
     }
@@ -299,9 +308,23 @@ time_t RfcTimeParse(const char *str)
  */
 char *Rfc1123TimeString(struct tm *tm)
 {
+    int wday = tm->tm_wday;
+    int mon = tm->tm_mon;
+
+    /* S-123: range-check the table indices - a caller with an
+       uninitialised or out-of-range struct tm used to read past the
+       wkdays/months tables. The returned buffer stays file-static: on
+       this cooperative scheduler every caller uses it before any yield,
+       so no other task can interleave (S-047 family note). */
+    if ((wday < 0) || (wday > 6)) {
+        wday = 0;
+    }
+    if ((mon < 0) || (mon > 11)) {
+        mon = 0;
+    }
     sprintf(rfc1123_buf, "%s, %02d %s %04d %02d:%02d:%02d",
-            wkdays[tm->tm_wday],
-            tm->tm_mday, months[tm->tm_mon], tm->tm_year + 1900,
+            wkdays[wday],
+            tm->tm_mday, months[mon], tm->tm_year + 1900,
             tm->tm_hour, tm->tm_min, tm->tm_sec);
 
     return rfc1123_buf;

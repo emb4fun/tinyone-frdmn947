@@ -219,7 +219,9 @@ void HttpSendStreamHeaderTop(HTTP_STREAM *stream, int status)
         /* NO TLS connection */
         
         /* HSTS header */ 
-        s_puts("Strict-Transport-Security: max-age=0\r\n", stream);
+        /* S-113: no HSTS header on cleartext responses - the former max-age=0
+           actively cleared the browser's HSTS state for this origin and
+           enabled a downgrade. Protected pages are redirected to https. */
 
         /* X-Frame-Options */
         s_puts("X-Frame-Options: DENY\r\n", stream);
@@ -366,7 +368,11 @@ void HttpSendStreamError(HTTP_STREAM *stream, int status, const char *realm)
         s_printf(stream, auth_fmt_P, realm);
     }
     
-    HttpSendStreamHeaderBottom(stream, "text", "html", HTTP_CONN_CLOSE, strlen(body) - 1 + 2 * (1 + strlen(text) - 2));
+    /* S-095: the body templates carry two %d and two %s placeholders; with
+       the three-digit error status the rendered length is
+       strlen(body) - 8 + 2*3 + 2*strlen(text) = strlen(body) - 2 + 2*strlen(text).
+       The previous expression was one byte short. */
+    HttpSendStreamHeaderBottom(stream, "text", "html", HTTP_CONN_CLOSE, strlen(body) - 2 + 2 * strlen(text));
     s_printf(stream, body, status, text, status, text);
     s_flush(stream);
 }
@@ -410,6 +416,25 @@ int HttpSendRedirection(HTTPD_SESSION *hs, int code, ...)
         va_start(ap, code);
         for (*loc = '\0'; (cp = va_arg(ap, char *)) != NULL; strcat(loc, cp));
         va_end(ap);
+        /*
+         * S-074: central redirect-target validation. Accept origin-form
+         * paths only (leading '/', not protocol-relative '//'); the one
+         * absolute shape still allowed is the https:// upgrade target
+         * the port-80 TLS redirector composes from its whitelisted host
+         * (S-006). The target is cut at the first quote, CR or LF so
+         * neither the Location header nor the href attribute can be
+         * split or broken out of; anything else degrades to '/'.
+         */
+        if (strncmp(loc, "https://", 8) != 0) {
+            if ((loc[0] != '/') || (loc[1] == '/')) {
+                strcpy(loc, "/");
+            }
+        }
+        cp = strpbrk(loc, "\"\r\n");
+        if (cp != NULL) {
+            *cp = '\0';
+        }
+
 
         /* Close the connection after the redirect */
         hs->s_req.req_connection = HTTP_CONN_CLOSE;
@@ -445,6 +470,25 @@ int HttpSendRedirectionCookie(HTTPD_SESSION *hs, char *cookie, int code, ...)
         va_start(ap, code);
         for (*loc = '\0'; (cp = va_arg(ap, char *)) != NULL; strcat(loc, cp));
         va_end(ap);
+        /*
+         * S-074: central redirect-target validation. Accept origin-form
+         * paths only (leading '/', not protocol-relative '//'); the one
+         * absolute shape still allowed is the https:// upgrade target
+         * the port-80 TLS redirector composes from its whitelisted host
+         * (S-006). The target is cut at the first quote, CR or LF so
+         * neither the Location header nor the href attribute can be
+         * split or broken out of; anything else degrades to '/'.
+         */
+        if (strncmp(loc, "https://", 8) != 0) {
+            if ((loc[0] != '/') || (loc[1] == '/')) {
+                strcpy(loc, "/");
+            }
+        }
+        cp = strpbrk(loc, "\"\r\n");
+        if (cp != NULL) {
+            *cp = '\0';
+        }
+
 
         /* Close the connection after the redirect */
         hs->s_req.req_connection = HTTP_CONN_CLOSE;

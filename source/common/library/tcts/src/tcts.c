@@ -1,7 +1,7 @@
 /**************************************************************************
 *  This file is part of the TCTS project (Tiny Cooperative Task Scheduler)
 *
-*  Copyright (c) 2014-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2014 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without
@@ -611,6 +611,15 @@ static __inline__ void AddTaskToWaitList (OS_TCB *pTask)
 {
    os_tcb_fifo_t *pFifo = &WaitList;
 
+   /*
+    * S-088: the idle-task exemption must run before the state
+    * assignment - the idle task must never be marked WAITING.
+    */
+   if (&TCBIdle == pTask)
+   {
+      return;
+   }
+
    SET_TASK_STATE(pTask, OS_TASK_STATE_WAITING);
 
    /*
@@ -627,12 +636,6 @@ static __inline__ void AddTaskToWaitList (OS_TCB *pTask)
     * The task which is started is taken by the scheduler from the
     * end of the ReadyList. Now the order of task processing is correct.
     */
-
-   /* The Idle task must not added to any lists */
-   if (&TCBIdle == pTask)
-   {
-      return;
-   }
 
    /* Check if the fifo is empty */
    if (NULL == pFifo->pIn)
@@ -3241,7 +3244,9 @@ int OS_MQCreate (OS_MQ *pMQ, uint16_t wCount, uint16_t wSize, uint8_t *pBuffer)
    {
       rc = OS_RC_OK;
       
-      memset(pMQ, 0x00, sizeof(OS_MBOX));
+      /* S-088: sizeof(OS_MQ), not OS_MBOX - the wrong size left the
+       * message-queue group pointer as stale garbage. */
+      memset(pMQ, 0x00, sizeof(OS_MQ));
 
       OS_SemaCreate(&pMQ->UsedCntSema, 0,      wCount);
       OS_SemaCreate(&pMQ->FreeCntSema, wCount, wCount);

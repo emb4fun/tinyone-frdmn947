@@ -1,33 +1,33 @@
 /**************************************************************************
-*  Copyright (c) 2021-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2021 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
-*  Redistribution and use in source and binary forms, with or without 
-*  modification, are permitted provided that the following conditions 
+*  Redistribution and use in source and binary forms, with or without
+*  modification, are permitted provided that the following conditions
 *  are met:
-*  
-*  1. Redistributions of source code must retain the above copyright 
+*
+*  1. Redistributions of source code must retain the above copyright
 *     notice, this list of conditions and the following disclaimer.
 *
 *  2. Redistributions in binary form must reproduce the above copyright
-*     notice, this list of conditions and the following disclaimer in the 
+*     notice, this list of conditions and the following disclaimer in the
 *     documentation and/or other materials provided with the distribution.
 *
-*  3. Neither the name of the author nor the names of its contributors may 
-*     be used to endorse or promote products derived from this software 
+*  3. Neither the name of the author nor the names of its contributors may
+*     be used to endorse or promote products derived from this software
 *     without specific prior written permission.
 *
-*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS 
-*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT 
-*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS 
-*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL 
-*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, 
-*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
-*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS 
-*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED 
-*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, 
-*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF 
-*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
+*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 *  SUCH DAMAGE.
 **************************************************************************/
 #define __ELCA_CLIENT_C__
@@ -60,7 +60,7 @@
 /*  All Structures and Common Constants                                  */
 /*=======================================================================*/
 
-#define ELCA_OK               0  
+#define ELCA_OK               0
 #define ELCA_ERR_USER_PASS    -1
 #define ELCA_ERR_BLOCKED      -2
 /* The lines above must not changes */
@@ -74,6 +74,7 @@
 #define ELCA_ERR_CRT_CHECK_5  -10
 #define ELCA_ERR_CRT_WRITE    -11
 #define ELCA_ERR_CRT_SIZE     -12
+#define ELCA_ERR_CRT_CHECK_6  -13
 
 #define ELCA_ERR_CRT_SUBJECT  -20
 #define ELCA_ERR_CRT_ISSUER   -21
@@ -88,10 +89,10 @@
 #define ELCA_ERR_CRT_S        -30
 
 
-#define CSR_OU          "ExampleTrust Devices" 
-#define CSR_O           "ExampleTrust" 
+#define CSR_OU          "ExampleTrust Devices"
+#define CSR_O           "ExampleTrust"
 #define CSR_C           "DE"
-#define CSR_IP          "192.168.1.200" 
+#define CSR_IP          "192.168.1.200"
 
 //#define SUBJECT_NAME    "CN=tiny%s.local,OU=ExampleTrust Devices,O=ExampleTrust,C=DE"
 #define SUBJECT_NAME    "CN=tiny%s.local,OU="CSR_OU",O="CSR_O",C="CSR_C
@@ -142,12 +143,12 @@ typedef struct _cert_info_
    char C[256];
    char vf[256];
    char vt[256];
-   
+
    char ICN[256];
    char IO[256];
    char IC[256];
    char I[256];
-   
+
    char S[256];
 } CERT_INFO;
 
@@ -172,7 +173,7 @@ typedef struct _san_tag_
 /*  Definition of all local Data                                         */
 /*=======================================================================*/
 
-/* 
+/*
  * Some TASK variables like stack and task control block.
  */
 static OS_STACK (ClientStack, TASK_IP_ELCAC_STK_SIZE);
@@ -190,10 +191,10 @@ static char CRTData[CRT_SIZE];
 static char InterData[CRT_SIZE];
 
 static ip_elcac_cb_ready_t ReadyCB = NULL;
-static int  Ready = 0;  
+static int  Ready = 0;
 
-static char CSR_CN[256];    
-static char CSR_AN[256];  
+static char CSR_CN[256];
+static char CSR_AN[256];
 
 
 static char Month[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -274,7 +275,7 @@ int mbedtls_x509write_crt_set_subject_alternative_name_ext (mbedtls_x509write_cs
         MBEDTLS_ASN1_CHK_ADD(len, mbedtls_asn1_write_raw_buffer(&pc, buf, (const unsigned char *)&ip_address, sizeof(ip_address)));
         MBEDTLS_ASN1_CHK_ADD(len, mbedtls_asn1_write_len(&pc, buf, sizeof(ip_address)));
         MBEDTLS_ASN1_CHK_ADD(len, mbedtls_asn1_write_tag(&pc, buf, MBEDTLS_ASN1_CONTEXT_SPECIFIC | 7));
-    }  
+    }
 
     while ( cur )
     {
@@ -344,7 +345,7 @@ static int set_basic_constraints (mbedtls_x509write_csr *ctx,
 static void JSONSendError (HTTPD_SESSION *hs, int nError)
 {
    s_puts("{", hs->s_stream);
-   
+
    if (0 == nError)
    {
       s_puts("\"err\":0,\"msg\":\"none\"", hs->s_stream);
@@ -386,7 +387,11 @@ static void ConvertTextarea (char *pData)
 /*************************************************************************/
 /*  GetSubjectTag                                                        */
 /*                                                                       */
-/*  Find "Alternative Names".                                            */
+/*  Find tag ("CN=", "O=", ...) in the subject string.                   */
+/*                                                                       */
+/*  S-160: the copy stops at the string end as well (never reads past    */
+/*  the subject string) and always leaves at least one NUL byte in the   */
+/*  buffer - the result is force-terminated.                             */
 /*                                                                       */
 /*  In    : pSubject, pTag, pBuffer, Size                                */
 /*  Out   : pBuffer                                                      */
@@ -397,7 +402,7 @@ static int GetSubjectTag (char *pSubject, char *pTag, char *pBuffer, size_t Buff
    int     rc = ELCA_ERR;
    size_t  Size;
    char   *p;
-   
+
    memset(pBuffer, 0x00, BufferSize);
 
    p = strstr(pSubject, pTag);
@@ -405,13 +410,13 @@ static int GetSubjectTag (char *pSubject, char *pTag, char *pBuffer, size_t Buff
    {
       p += strlen(pTag);
       Size = 0;
-      while ((*p != ',') && (Size < BufferSize))
+      while ((*p != ',') && (*p != 0) && ((Size + 1) < BufferSize))
       {
          pBuffer[Size++] = *p++;
       }
       rc = ELCA_OK;
-   }      
-   
+   }
+
    return(rc);
 } /* GetSubjectTag */
 
@@ -419,6 +424,12 @@ static int GetSubjectTag (char *pSubject, char *pTag, char *pBuffer, size_t Buff
 /*  GetANStr                                                             */
 /*                                                                       */
 /*  Find "Alternative Names".                                            */
+/*                                                                       */
+/*  S-160: the DER parser is fully bounded now - the OID scan stops      */
+/*  four bytes before the buffer end, the extension header and every     */
+/*  record (tag, length, data) are validated against the DER end         */
+/*  pointer, the memset clears the whole buffer (was: the size of the    */
+/*  size parameter) and the result stays terminated.                     */
 /*                                                                       */
 /*  In    : pData, DataSize, pBuffer, BufferSize                         */
 /*  Out   : pBuffer                                                      */
@@ -431,52 +442,81 @@ static int GetANStr (uint8_t *pData, size_t DataSize, char *pBuffer, size_t Buff
    uint8_t    Len;
    size_t     x;
    uint8_t   *p = NULL;
+   uint8_t   *pEnd;
    OID_AN    *pAN;
    static char Tmp[256];
-   
-   memset(pBuffer, 0x00, sizeof(BufferSize));
-   
-   for (x = 0; x < DataSize; x++)
+
+   memset(pBuffer, 0x00, BufferSize);
+   pEnd = &pData[DataSize];
+
+   /* S-160: the pattern read spans pData[x]..pData[x+3] - the scan */
+   /* stops four bytes before the DER end */
+   for (x = 0; (x + 4) <= DataSize; x++)
    {
-      if( (0x55 == pData[x + 0]) && 
-          (0x1D == pData[x + 1]) && 
-          (0x11 == pData[x + 2]) && 
-          (0x04 == pData[x + 3]) ) 
+      if( (0x55 == pData[x + 0]) &&
+          (0x1D == pData[x + 1]) &&
+          (0x11 == pData[x + 2]) &&
+          (0x04 == pData[x + 3]) )
       {
          p = &pData[x];
          break;
-      }          
+      }
    }
-   
+
    if (p != NULL)
    {
+      /* S-160: the record header (OID, type and length fields) must */
+      /* fit into the DER before anything is read */
+      if ((size_t)(pEnd - p) < sizeof(OID_AN))
+      {
+         GOTO_END(ELCA_ERR_CRT_AN);
+      }
+
       rc = ELCA_OK;
-      
+
       /*lint -save -e527 -e661 -e662 -e826*/
-   
+
       pAN = (OID_AN*)p;
-      
+
       (void)pAN->OID;      /* Prevent lint warning */
       (void)pAN->OIDType;
-      (void)pAN->OIDLen;   
+      (void)pAN->OIDLen;
       (void)pAN->DataType;
-      
+
       DataLen = pAN->DataLen;
       pData   = &pAN->Data;
+
+      /* S-160: the announced data must fit into the DER */
+      if ((size_t)(pEnd - pData) < (size_t)DataLen)
+      {
+         GOTO_END(ELCA_ERR_CRT_AN);
+      }
+
       while ((DataLen > 0) && (strlen(pBuffer) < BufferSize))
       {
+         /* S-160: tag and length byte must fit */
+         if ((size_t)(pEnd - pData) < 2)
+         {
+            GOTO_END(ELCA_ERR_CRT_AN);
+         }
          switch (*pData++)
          {
             case 0x82:  /* DNS: Copy string */
             {
                Len = *pData++;
+
+               /* S-160: the string must fit into the DER */
+               if ((size_t)(pEnd - pData) < (size_t)Len)
+               {
+                  GOTO_END(ELCA_ERR_CRT_AN);
+               }
                strncpy(Tmp, (char*)pData, Len);
                Tmp[Len] = 0;
                pData += Len;
-               
+
                DataLen -= 2;
                DataLen -= (int)Len;
-               
+
                if ((strlen(pBuffer) + Len + 1) < BufferSize)
                {
                   strcat(pBuffer, Tmp);
@@ -485,15 +525,22 @@ static int GetANStr (uint8_t *pData, size_t DataSize, char *pBuffer, size_t Buff
                else
                {
                   GOTO_END(ELCA_ERR_CRT_AN);
-               }   
+               }
                break;
             }
             case 0x87:  /* IP: Copy string */
             {
                Len = *pData++;
-               snprintf(Tmp, sizeof(Tmp), "%d.%d.%d.%d ", 
+
+               /* S-160: an IPv4 SAN entry carries exactly four */
+               /* address bytes - and they must fit into the DER */
+               if ((Len != 4) || ((size_t)(pEnd - pData) < 4))
+               {
+                  GOTO_END(ELCA_ERR_CRT_AN);
+               }
+               snprintf(Tmp, sizeof(Tmp), "%d.%d.%d.%d ",
                         pData[0], pData[1], pData[2], pData[3]);
-               pData += Len;                        
+               pData += Len;
 
                DataLen -= 2;
                DataLen -= Len;
@@ -505,8 +552,8 @@ static int GetANStr (uint8_t *pData, size_t DataSize, char *pBuffer, size_t Buff
                else
                {
                   GOTO_END(ELCA_ERR_CRT_AN);
-               }   
-               break;               
+               }
+               break;
             }
             default:
             {
@@ -516,24 +563,25 @@ static int GetANStr (uint8_t *pData, size_t DataSize, char *pBuffer, size_t Buff
          }
       }
       /*lint -restore*/
-      
-      /* Remove space from the end of the string */
+
+      /* Remove space from the end of the string (S-160: guarded */
+      /* against the empty result) */
       DataLen = (int)strlen(pBuffer);
-      if (' ' == pBuffer[DataLen-1])
+      if ((DataLen > 0) && (' ' == pBuffer[DataLen-1]))
       {
          pBuffer[DataLen-1] = 0;
       }
    }
-   
-end:   
-   
+
+end:
+
    return(rc);
 } /* GetANStr */
 
 /*************************************************************************/
 /*  CRTDecode                                                            */
 /*                                                                       */
-/*  In    : pCRT                                                         */ 
+/*  In    : pCRT                                                         */
 /*  Out   : none                                                         */
 /*  Return: 0 on success / -1 otherwise                                  */
 /*************************************************************************/
@@ -542,12 +590,12 @@ static int CRTDecode (mbedtls_x509_crt *pCRT, CERT_INFO *pInfo)
    int         rc = 0;
    static char subject_name[256];
    static char issuer_name[256];
-   
+
    memset(pInfo, 0x00, sizeof(CERT_INFO));
 
    rc = mbedtls_x509_dn_gets(subject_name, sizeof(subject_name), &pCRT->subject);
    if (rc < 0) GOTO_END(ELCA_ERR_CRT_SUBJECT);
-   
+
    rc = mbedtls_x509_dn_gets(issuer_name, sizeof(issuer_name), &pCRT->issuer);
    if (rc < 0) GOTO_END(ELCA_ERR_CRT_ISSUER);
 
@@ -578,39 +626,57 @@ static int CRTDecode (mbedtls_x509_crt *pCRT, CERT_INFO *pInfo)
    /* Find "Issuer Organization" */
    rc = GetSubjectTag(issuer_name, "O=", pInfo->IO, sizeof(pInfo->IO));
    if (rc != 0) GOTO_END(ELCA_ERR_CRT_IO);
-   
+
    /* Find "Issuer Common Name" */
    rc = GetSubjectTag(issuer_name, "CN=", pInfo->ICN, sizeof(pInfo->ICN));
    if (rc != 0) GOTO_END(ELCA_ERR_CRT_ICN);
    snprintf(pInfo->I, sizeof(pInfo->I), "%s, %s, %s", pInfo->ICN, pInfo->IO, pInfo->IC);
 
    /* Not before */
-   snprintf(pInfo->vf, sizeof(pInfo->vf), "%s %2d %02d:%02d:%02d %04d GMT", 
+   snprintf(pInfo->vf, sizeof(pInfo->vf), "%s %2d %02d:%02d:%02d %04d GMT",
             Month[pCRT->valid_from.mon-1], pCRT->valid_from.day,
-            pCRT->valid_from.hour, pCRT->valid_from.min, pCRT->valid_from.sec, 
+            pCRT->valid_from.hour, pCRT->valid_from.min, pCRT->valid_from.sec,
             pCRT->valid_from.year);
 
    /* Not after */
-   snprintf(pInfo->vt, sizeof(pInfo->vt), "%s %2d %02d:%02d:%02d %04d GMT", 
+   snprintf(pInfo->vt, sizeof(pInfo->vt), "%s %2d %02d:%02d:%02d %04d GMT",
             Month[pCRT->valid_to.mon-1], pCRT->valid_to.day,
-            pCRT->valid_to.hour, pCRT->valid_to.min, pCRT->valid_to.sec, 
+            pCRT->valid_to.hour, pCRT->valid_to.min, pCRT->valid_to.sec,
             pCRT->valid_to.year);
 
-   /* Serial number */   
+   /* Serial number */
    rc = mbedtls_x509_serial_gets(pInfo->S, sizeof(pInfo->S), &pCRT->serial);
    if (rc < 0) GOTO_END(ELCA_ERR_CRT_S);
-   
+
    rc = ELCA_OK;
 
 end:
-   
+
    return(rc);
 } /* CRTDecode */
 
 /*************************************************************************/
+/*  CertJsonField                                                        */
+/*                                                                       */
+/*  S-023: print one certificate subject field HTML-escaped into the     */
+/*  JSON response - the GUI inserts these values via innerHTML.         */
+/*                                                                       */
+/*  In    : hs, pKey, pValue                                             */
+/*  Out   : none                                                         */
+/*  Return: none                                                         */
+/*************************************************************************/
+static void CertJsonField (HTTPD_SESSION *hs, const char *pKey, const char *pValue)
+{
+   char Escaped[1600];
+
+   WebHtmlEscape(Escaped, sizeof(Escaped), pValue);
+   s_printf(hs->s_stream, "\"%s\":\"%s\",", pKey, Escaped);
+}
+
+/*************************************************************************/
 /*  CheckNewChainCRT                                                     */
 /*                                                                       */
-/*  In    : pCRT                                                         */ 
+/*  In    : pCRT                                                         */
 /*  Out   : none                                                         */
 /*  Return: 0 on success / -1 otherwise                                  */
 /*************************************************************************/
@@ -635,7 +701,7 @@ static int CheckNewChainCRT (char *pCRT)
    if (pEnd != NULL)
    {
       pEnd += strlen("-----END CERTIFICATE-----");
-      if ((pEnd - pStart) < len) 
+      if ((pEnd - pStart) < len)
       {
          /* Search second "END" */
          pStart = pEnd;
@@ -651,7 +717,7 @@ static int CheckNewChainCRT (char *pCRT)
    }
    if (rc != 0) GOTO_END(ELCA_ERR_CRT_CHECK_1);
 
-   /* 
+   /*
     * Check valid CRTs
     */
    rc = mbedtls_x509_crt_parse(&chaincert, (const unsigned char *) pCRT, strlen(pCRT) + 1);
@@ -659,7 +725,7 @@ static int CheckNewChainCRT (char *pCRT)
 
    pCRT1 = &chaincert;
    pCRT2 = chaincert.next;
-   
+
    /* Check if two CRTs are available */
    if ((NULL == pCRT1) || (NULL == pCRT2)) GOTO_END(ELCA_ERR_CRT_CHECK_3);
 
@@ -672,6 +738,17 @@ static int CheckNewChainCRT (char *pCRT)
    if ((strlen(pCRT)+1) < sizeof(NewCRT))
    {
       memcpy(NewCRT, pCRT, strlen(pCRT)+1);
+
+      /*
+       * Verify the received chain against the pinned root CA
+       * (S-059): the enrollment data is unauthenticated network
+       * input. Without this check an unauthenticated host on the
+       * LAN can implant a self made certificate chain (see
+       * security-review-findings.md).
+       */
+      rc = cert_CheckPeerCert(NewCRT, strlen(NewCRT)+1, NULL);
+      if (rc != 0) GOTO_END(ELCA_ERR_CRT_CHECK_6);
+
       rc = CRTDecode(pCRT1, &NewCRTSrv);
       if (ELCA_OK == rc)
       {
@@ -679,10 +756,10 @@ static int CheckNewChainCRT (char *pCRT)
       }
    }
    else
-   {  
+   {
       rc = ELCA_ERR_CRT_SIZE;
-   }   
-   
+   }
+
 end:
 
    mbedtls_x509_crt_free(&chaincert);
@@ -693,7 +770,7 @@ end:
 /*************************************************************************/
 /*  HandleGetReq                                                         */
 /*                                                                       */
-/*  In    : pTxMsg, pRxMsg, dAddress                                     */ 
+/*  In    : pTxMsg, pRxMsg, dAddress                                     */
 /*  Out   : pRxMsg                                                       */
 /*  Return: 0 on success / -1 otherwise                                  */
 /*************************************************************************/
@@ -704,7 +781,8 @@ static int HandleGetReq (elca_msg_t *pTxMsg, elca_msg_t *pRxMsg, uint32_t dAddre
    int                   Socket;
    struct sockaddr_in    Dest;
    struct sockaddr_in    Source;
-   int                   SourceLen;  
+   int                   SourceLen;
+   uint32_t              dXID;
 
    /* Get socket */
    Socket = socket(AF_INET, SOCK_DGRAM, 0);
@@ -718,26 +796,55 @@ static int HandleGetReq (elca_msg_t *pTxMsg, elca_msg_t *pRxMsg, uint32_t dAddre
       Dest.sin_addr.s_addr = htonl(dAddress);
       Dest.sin_port        = htons(ELCA_SERVER_PORT);
       Dest.sin_family      = AF_INET;
-   
-      /* Send the request to the server */
-      sendto(Socket, (const char *)pTxMsg, ELCA_RPC_HEADER_SIZE + pTxMsg->Header.Len, 0, 
-             (struct sockaddr*)&Dest, sizeof(struct sockaddr)); /*lint !e740*/    
 
-      /* Wait for the response from the server */          
+      /*
+       * Bind the reply to this request with a random XID (S-059).
+       */
+      tal_CPURngHardwarePoll((uint8_t*)&dXID, sizeof(dXID));
+      pTxMsg->Header.XID = dXID;
+
+      /* Send the request to the server */
+      sendto(Socket, (const char *)pTxMsg, ELCA_RPC_HEADER_SIZE + pTxMsg->Header.Len, 0,
+             (struct sockaddr*)&Dest, sizeof(struct sockaddr)); /*lint !e740*/
+
+      /* Wait for the response from the server */
       SourceLen = sizeof(Source);
-      rc = recvfrom(Socket, (char *)pRxMsg, sizeof(elca_msg_t), 0, 
+      rc = recvfrom(Socket, (char *)pRxMsg, sizeof(elca_msg_t), 0,
                     (struct sockaddr*)&Source, (socklen_t*)&SourceLen); /*lint !e740*/
-                    
+
       /* Socket can be closed */
       closesocket(Socket);
 
-      /* Check size of the return data */                 
+      /* Check size of the return data */
       if (rc != -1)
       {
-         rc = (rc >= (int)ELCA_RPC_HEADER_SIZE) ? 0 : -1; /*lint !e574*/
-      }   
-   }      
-   
+         /*
+          * Validate the reply before any consumer touches it (S-059):
+          * magic, protocol version, the function echo and the XID of
+          * our request must match, the claimed data length must fit
+          * into the received datagram, and the reply must come from
+          * the requested server. Without these checks an
+          * unauthenticated host on the LAN can answer instead of the
+          * CA server and implant a certificate chain (see
+          * security-review-findings.md).
+          */
+         if ((rc >= (int)ELCA_RPC_HEADER_SIZE) &&
+             (ELCA_RPC_HEADER_MAGIC_1 == pRxMsg->Header.Magic1)  &&
+             (ELCA_RPC_HEADER_MAGIC_2 == pRxMsg->Header.Magic2)  &&
+             (ELCA_RPC_SIZEVER        == pRxMsg->Header.SizeVer) &&
+             (pTxMsg->Header.Func     == pRxMsg->Header.Func)    &&
+             (pTxMsg->Header.XID      == pRxMsg->Header.XID)    &&
+             (pRxMsg->Header.Len      <= (uint32_t)(rc - (int)ELCA_RPC_HEADER_SIZE)))
+         {
+            rc = (Source.sin_addr.s_addr == Dest.sin_addr.s_addr) ? 0 : -1;
+         }
+         else
+         {
+            rc = -1;
+         }
+      }
+   }
+
    return(rc);
 } /* HandleGetReq */
 
@@ -766,7 +873,7 @@ static int KeyLoad (void)
 
 end:
 
-   return(rc);   
+   return(rc);
 } /* KeyLoad */
 
 /*************************************************************************/
@@ -854,15 +961,15 @@ static int CSRCreate (void)
    char                   mac_str[8];
    static char            name[256];
    uint32_t               ipaddr = inet_addr(CSR_IP);
-   
+
    /* Get the MAC address */
    IP_IF_MACGet(0, mac_addr, sizeof(mac_addr));
-   snprintf(mac_str, sizeof(mac_str), "%02x%02x%02x", 
+   snprintf(mac_str, sizeof(mac_str), "%02x%02x%02x",
             mac_addr[3], mac_addr[4], mac_addr[5]);
 
-   /* Build subject name */            
+   /* Build subject name */
    snprintf(name, sizeof(name), SUBJECT_NAME, mac_str);
-   
+
    mbedtls_x509write_csr_init(&req);
    mbedtls_x509write_csr_set_md_alg(&req, MBEDTLS_MD_SHA256);
 
@@ -887,8 +994,8 @@ static int CSRCreate (void)
 
    /* X509v3 Subject Alternative Name */
    snprintf(name, sizeof(name), ALT_NAME_MAC, mac_str);
-   snprintf(CSR_CN, sizeof(CSR_CN), ALT_NAME_MAC, mac_str); 
-   
+   snprintf(CSR_CN, sizeof(CSR_CN), ALT_NAME_MAC, mac_str);
+
    sanlist[0].node.host    = ALT_NAME;
    sanlist[0].node.hostlen = strlen(sanlist[0].node.host);
    sanlist[0].next = &sanlist[1];
@@ -899,11 +1006,11 @@ static int CSRCreate (void)
 
    rc = mbedtls_x509write_crt_set_subject_alternative_name_ext(&req, &sanlist[0], ipaddr);
    if (rc != 0) GOTO_END(-1);
-   
-   {  
-      char buf[20]; 
+
+   {
+      char buf[20];
       htoa(ntohl(ipaddr), buf, sizeof(buf));
-      snprintf(CSR_AN, sizeof(CSR_AN), "%s %s %s", CSR_CN, ALT_NAME, buf); 
+      snprintf(CSR_AN, sizeof(CSR_AN), "%s %s %s", CSR_CN, ALT_NAME, buf);
    }
 
    /* X509v3 id-kp-serverAuth, see: https://support.apple.com/en-us/HT210176 */
@@ -915,11 +1022,11 @@ static int CSRCreate (void)
 
    /* Set the key for the CSR */
    mbedtls_x509write_csr_set_key(&req, &pk);
-   
+
    /* Create CSR in PEM format */
    rc = mbedtls_x509write_csr_pem(&req, (unsigned char*)CSRData, sizeof(CSRData));
 
-//static char CSRAN[256];    
+//static char CSRAN[256];
 
 #if 0
    if (0 == rc)
@@ -931,7 +1038,7 @@ static int CSRCreate (void)
       }
       term_printf("\r\n");
    }
-#endif   
+#endif
 
    mbedtls_pk_free(&pk);
    mbedtls_x509write_csr_free(&req);
@@ -945,7 +1052,7 @@ static int CSRCreate (void)
 
 end:
 
-   return(rc);   
+   return(rc);
 } /* CSRCreate */
 
 /*************************************************************************/
@@ -960,8 +1067,8 @@ end:
 static int CRTGet (void)
 {
    int                        rc = -1;
-   uint8_t                   bIFace = 0; 
-   uint32_t                  dAddress; 
+   uint8_t                   bIFace = 0;
+   uint32_t                  dAddress;
    elca_msg_t               *pTxMsg = NULL;
    elca_msg_t               *pRxMsg = NULL;
    psa_status_t               status;
@@ -975,7 +1082,7 @@ static int CRTGet (void)
    size_t                     Size;
    uint8_t                    Random[16];
    uint8_t                    Key[32];
-   
+
 
    /* Check if iface is ready */
    if (0 == IP_IF_IsReady(bIFace)) GOTO_END(-1);
@@ -984,7 +1091,7 @@ static int CRTGet (void)
    IP_TNP_SendRequest(bIFace);
    OS_TimeDly(500);
 
-   /* Check if a TinyELCA server is available */   
+   /* Check if a TinyELCA server is available */
    rc = IP_TNP_DeviceFind("TinyELCA", &dAddress);
    if ((rc != 0) || (0 == dAddress)) GOTO_END(-1);
 
@@ -995,12 +1102,13 @@ static int CRTGet (void)
 
    /* Create CRT request */
    memset(pTxMsg, 0x00, sizeof(elca_msg_t));
+   memset(pRxMsg, 0x00, sizeof(elca_msg_t)); /* Zero the receive buffer, the reply data is not guaranteed to be NUL terminated (S-060) */
 
    pTxMsg->Header.Magic1  = ELCA_RPC_HEADER_MAGIC_1;
    pTxMsg->Header.Magic2  = ELCA_RPC_HEADER_MAGIC_2;
    pTxMsg->Header.SizeVer = ELCA_RPC_SIZEVER;
-   pTxMsg->Header.Func    = ELCA_MSG_GET_CRT;   
-   pTxMsg->Header.Len     = ELCA_CALL_GET_CRT_SIZE; 
+   pTxMsg->Header.Func    = ELCA_MSG_GET_CRT;
+   pTxMsg->Header.Len     = ELCA_CALL_GET_CRT_SIZE;
 
    /*
     * Create the AES key by PBKDF2-HMAC-SHA256, with 4096 iterations.
@@ -1103,19 +1211,19 @@ static int CRTGet (void)
    memcpy(pTxMsg->Data.cGetCRT.CSR, Cipher, CipherLen);
 
    /* Call RPC */
-   rc = HandleGetReq(pTxMsg, pRxMsg, dAddress); 
+   rc = HandleGetReq(pTxMsg, pRxMsg, dAddress);
    if (rc != 0) GOTO_END(-1);
 
    /* Check GetCRT result */
    rc = pRxMsg->Header.Result;
    if (rc != 0) GOTO_END(rc);
-   
+
    /* Copy device CRT */
    if (pRxMsg->Data.rGetCRT.CRTLen > CRT_SIZE) GOTO_END(-1);
    memcpy(CRTData, pRxMsg->Data.rGetCRT.CRT, pRxMsg->Data.rGetCRT.CRTLen);
 
    rc = 0;
-   
+
 end:
 
    xfree(pTxMsg);
@@ -1136,14 +1244,14 @@ end:
 int InterCRTGet (void)
 {
    int           rc = -1;
-   uint8_t      bIFace = 0; 
-   uint32_t     dAddress; 
+   uint8_t      bIFace = 0;
+   uint32_t     dAddress;
    elca_msg_t  *pTxMsg = NULL;
    elca_msg_t  *pRxMsg = NULL;
    size_t        CRTSize;
    char        *pCRT   = InterData;
    size_t        Size  = sizeof(InterData);
-   
+
    /* Check if iface is ready */
    if (0 == IP_IF_IsReady(bIFace)) GOTO_END(-1);
 
@@ -1151,7 +1259,7 @@ int InterCRTGet (void)
    IP_TNP_SendRequest(bIFace);
    OS_TimeDly(500);
 
-   /* Check if a TinyELCA server is available */   
+   /* Check if a TinyELCA server is available */
    rc = IP_TNP_DeviceFind("TinyELCA", &dAddress);
    if ((rc != 0) || (0 == dAddress)) GOTO_END(ELCA_RPC_ERR_NO_SERVER);
 
@@ -1162,21 +1270,22 @@ int InterCRTGet (void)
 
    /* Create GetInter request */
    memset(pTxMsg, 0x00, sizeof(elca_msg_t));
-   
+   memset(pRxMsg, 0x00, sizeof(elca_msg_t)); /* Zero the receive buffer, the reply data is not guaranteed to be NUL terminated (S-060) */
+
    pTxMsg->Header.Magic1  = ELCA_RPC_HEADER_MAGIC_1;
    pTxMsg->Header.Magic2  = ELCA_RPC_HEADER_MAGIC_2;
    pTxMsg->Header.SizeVer = ELCA_RPC_SIZEVER;
-   pTxMsg->Header.Func    = ELCA_MSG_GET_INTER;   
-   pTxMsg->Header.Len     = ELCA_CALL_GET_INTER_SIZE; 
+   pTxMsg->Header.Func    = ELCA_MSG_GET_INTER;
+   pTxMsg->Header.Len     = ELCA_CALL_GET_INTER_SIZE;
 
    /* Call RPC */
-   rc = HandleGetReq(pTxMsg, pRxMsg, dAddress); 
+   rc = HandleGetReq(pTxMsg, pRxMsg, dAddress);
    if (rc != 0) GOTO_END(-1);
 
    /* Check GetInter result */
    rc = pRxMsg->Header.Result;
    if (rc != 0) GOTO_END(rc);
-   
+
    /* Check size of InterCRT */
    CRTSize = strlen((char*)pRxMsg->Data.rGetInter.CRT);
    if (CRTSize >= Size) GOTO_END(-1);
@@ -1186,14 +1295,14 @@ int InterCRTGet (void)
    memcpy(pCRT, pRxMsg->Data.rGetInter.CRT, CRTSize);
 
    rc = 0;
-   
+
 end:
 
    xfree(pTxMsg);
    xfree(pRxMsg);
 
    return(rc);
-} /* InterCRTGet */ 
+} /* InterCRTGet */
 
 /*************************************************************************/
 /*  ClientTaskStartup                                                    */
@@ -1208,9 +1317,9 @@ end:
 static void ClientTaskStartup (void *p)
 {
    int rc;
-   
+
    (void)p;
-   
+
    /* Wait that the IP interface is ready for use */
    while (0 == IP_IF_IsReady(0))
    {
@@ -1220,12 +1329,12 @@ static void ClientTaskStartup (void *p)
    /* Wait some time for the external switch */
    OS_TimeDly(DELAY_AFTER_LINK_MS);
 
-   /* Wait for TNP is ready */   
+   /* Wait for TNP is ready */
    while (0 == IP_TNP_IsReady())
    {
       OS_TimeDly(100);
    }
-   
+
    term_printf("ELCA: Client started...\r\n");
 
    /* Clear all data first */
@@ -1233,8 +1342,8 @@ static void ClientTaskStartup (void *p)
    memset(CSRData,   0x00, sizeof(CSRData));
    memset(CRTData,   0x00, sizeof(CRTData));
    memset(InterData, 0x00, sizeof(InterData));
-   
-   /* Get intermediate certificate */   
+
+   /* Get intermediate certificate */
    while (1)
    {
       rc = InterCRTGet();
@@ -1248,12 +1357,12 @@ static void ClientTaskStartup (void *p)
          {
             case ELCA_RPC_ERR_NO_SERVER:
             {
-               term_printf("ELCA: Error, no ELCA server available\r\n"); 
+               term_printf("ELCA: Error, no ELCA server available\r\n");
                break;
             }
             case ELCA_RPC_ERR_LOCKED:
             {
-               term_printf("ELCA: Error, the ELCA is currently still locked\r\n"); 
+               term_printf("ELCA: Error, the ELCA is currently still locked\r\n");
                break;
             }
             default:
@@ -1261,29 +1370,29 @@ static void ClientTaskStartup (void *p)
                term_printf("ELCA: Error %d\r\n", rc);
             }
          }
-      
-         /* Wait 10 seconds, and try it again */   
+
+         /* Wait 10 seconds, and try it again */
          for (int x = 0; x < 10; x++)
          {
             OS_TimeDly(1000);
          }
       }
-   } /* end while (1) */      
-   
+   } /* end while (1) */
+
    /* Create private key */
    rc = KeyCreate();
    if (rc != 0) GOTO_END(-1);
-   
+
    /* Create CSR */
    rc = CSRCreate();
    if (rc != 0) GOTO_END(-1);
-   
-   /* Get device CRT */   
+
+   /* Get device CRT */
    rc = CRTGet();
    if (rc != 0) GOTO_END(-1);
-   
+
    Ready = 1;
-   
+
 end:
 
    if (0 == rc)
@@ -1294,16 +1403,16 @@ end:
    {
       term_printf("ELCA: Error\r\n");
    }
- 
-   /* Call ready callback */   
+
+   /* Call ready callback */
    if ((ReadyCB != NULL) && (0 == rc))
    {
       ReadyCB(rc);
-   } 
-   
+   }
+
    /*
     * The ELCA client task is not needed any more, bye, bye...
-    */     
+    */
    OS_TimeDly(1000);
    if (0 == rc)
    {
@@ -1328,12 +1437,12 @@ static void ClientTaskUpdate (void *p)
    int rc;
 
    nUpdateResult = 1;
-   
+
    term_printf("ELCAinst: Client started...\r\n");
 
    /* Wait */
    OS_TimeDly(2000);
-   
+
    /* Save new chained CRT  */
    rc = cert_Write_ChainCert(NewCRT, strlen(NewCRT));
    if (0 == rc)
@@ -1341,7 +1450,7 @@ static void ClientTaskUpdate (void *p)
       nUpdateResult = 0;
 
       OS_TimeDly(5000);
-   
+
       /* A certificate was installed, we can do a reset now */
       tal_CPUReboot();
    }
@@ -1349,9 +1458,9 @@ static void ClientTaskUpdate (void *p)
    {
       nUpdateResult = -1;
    }
-   
+
    nUpdateStartDone = 0;
-         
+
    OS_TaskExit();
 } /* ClientTaskUpdate */
 
@@ -1367,39 +1476,52 @@ static int cgi_cert (HTTPD_SESSION *hs)
    int         rc;
    static char b64_data[2048];
    size_t      len;
-   json_t      JSON; 
+   json_t      JSON;
    char      *pMode;
    char      *pCRT;
-   
+
+   /*
+    * S-066: certificate operations are privileged (CSR identity readout,
+    * chain staging, install + reboot) - gate them on an admin session,
+    * same pattern as the mutating handlers in web_cgi.c (S-024).
+    * S-065: the admin mask is shared now (CGI_PERM_ADMIN,
+    * mod_cgi_func.h); this in-handler check stays as the second belt.
+    */
+   if (CGI_PERM_ADMIN != hs->s_req.req_sid_perm)
+   {
+      HttpSendRedirection(hs, 303, "/403.htm", NULL);
+      return(0);
+   }
+
    IP_WEBS_CGISendHeader(hs);
 
    rc = IP_JSON_ParseHS(hs, &JSON, 8);
    if (-1 == rc) GOTO_END(ELCA_ERR);
 
-   /* Check if the access is blocked for the moment */   
-   rc = WebSidLoginBlocked();
+   /* Check if the access is blocked for the moment */
+   rc = WebSidLoginBlocked(hs);
    if (1 == rc) GOTO_END(ELCA_ERR_BLOCKED);
 
    /* Set default error, in case a wrong "command" was send */
    rc = ELCA_ERR;
-   
+
    /* Get mode for determining the next steps */
-   pMode = IP_JSON_GetString(&JSON, "mode");    
+   pMode = IP_JSON_GetString(&JSON, "mode");
 
    /* Check for CSR request */
    if ((pMode != NULL) && (0 == strcmp(pMode, "reqcsr")))
    {
-      /* Load our key */ 
-      rc = KeyLoad(); 
+      /* Load our key */
+      rc = KeyLoad();
       if(rc != ELCA_OK) GOTO_END(ELCA_ERR_KEY);
-   
+
       /* Create CSR */
       rc = CSRCreate();
       if (ELCA_OK == rc)
       {
          s_puts("{", hs->s_stream);
 
-         /* Output CSR */ 
+         /* Output CSR */
          mbedtls_base64_encode((uint8_t*)b64_data, sizeof(b64_data), &len, (uint8_t*)CSRData, strlen(CSRData));
          s_puts("\"csr\":\"", hs->s_stream);
          for (int x = 0; x < (int)len; x++)
@@ -1418,69 +1540,77 @@ static int cgi_cert (HTTPD_SESSION *hs)
          s_flush(hs->s_stream);
       }
    }
-   
+
    /* Check if a new chained CRT should be received */
    if ((pMode != NULL) && (0 == strcmp(pMode, "newcrt")))
    {
       pCRT = IP_JSON_GetString(&JSON, "crt");
       if (NULL == pCRT) GOTO_END(ELCA_ERR_CRT);
       if (0 == *pCRT) GOTO_END(ELCA_ERR_CRT);
-      
+
       ConvertTextarea(pCRT);
       rc = CheckNewChainCRT(pCRT);
       if (ELCA_OK == rc)
       {
          s_puts("{", hs->s_stream);
-         
-         /* Server certificate */    
-         s_printf(hs->s_stream, "\"srv_id_cn\":\"%s\",", NewCRTSrv.CN);
-         s_printf(hs->s_stream, "\"srv_id_an\":\"%s\",", NewCRTSrv.AN);
-         s_printf(hs->s_stream, "\"srv_id_o\":\"%s\",",  NewCRTSrv.O);
-         s_printf(hs->s_stream, "\"srv_id_ou\":\"%s\",", NewCRTSrv.OU);
-         s_printf(hs->s_stream, "\"srv_id_c\":\"%s\",",  NewCRTSrv.C);
-         s_printf(hs->s_stream, "\"srv_id_nb\":\"%s\",", NewCRTSrv.vf);
-         s_printf(hs->s_stream, "\"srv_id_na\":\"%s\",", NewCRTSrv.vt);
-         s_printf(hs->s_stream, "\"srv_id_i\":\"%s\",",  NewCRTSrv.I);
-         s_printf(hs->s_stream, "\"srv_id_s\":\"%s\",",  NewCRTSrv.S);
+
+         /* Server certificate */
+         /* S-023: every field is HTML-escaped (the GUI uses innerHTML). */
+         CertJsonField(hs, "srv_id_cn", NewCRTSrv.CN);
+         CertJsonField(hs, "srv_id_an", NewCRTSrv.AN);
+         CertJsonField(hs, "srv_id_o",  NewCRTSrv.O);
+         CertJsonField(hs, "srv_id_ou", NewCRTSrv.OU);
+         CertJsonField(hs, "srv_id_c",  NewCRTSrv.C);
+         CertJsonField(hs, "srv_id_nb", NewCRTSrv.vf);
+         CertJsonField(hs, "srv_id_na", NewCRTSrv.vt);
+         CertJsonField(hs, "srv_id_i",  NewCRTSrv.I);
+         CertJsonField(hs, "srv_id_s",  NewCRTSrv.S);
 
          /* Intermediate certificate */
-         s_printf(hs->s_stream, "\"int_id_cn\":\"%s\",", NewCRTInt.CN);
-         s_printf(hs->s_stream, "\"int_id_an\":\"%s\",", NewCRTInt.AN);
-         s_printf(hs->s_stream, "\"int_id_o\":\"%s\",",  NewCRTInt.O);
-         s_printf(hs->s_stream, "\"int_id_ou\":\"%s\",", NewCRTInt.OU);
-         s_printf(hs->s_stream, "\"int_id_c\":\"%s\",",  NewCRTInt.C);
-         s_printf(hs->s_stream, "\"int_id_nb\":\"%s\",", NewCRTInt.vf);
-         s_printf(hs->s_stream, "\"int_id_na\":\"%s\",", NewCRTInt.vt);
-         s_printf(hs->s_stream, "\"int_id_i\":\"%s\",",  NewCRTInt.I);
-         s_printf(hs->s_stream, "\"int_id_s\":\"%s\"",   NewCRTInt.S);
+         CertJsonField(hs, "int_id_cn", NewCRTInt.CN);
+         CertJsonField(hs, "int_id_an", NewCRTInt.AN);
+         CertJsonField(hs, "int_id_o",  NewCRTInt.O);
+         CertJsonField(hs, "int_id_ou", NewCRTInt.OU);
+         CertJsonField(hs, "int_id_c",  NewCRTInt.C);
+         CertJsonField(hs, "int_id_nb", NewCRTInt.vf);
+         CertJsonField(hs, "int_id_na", NewCRTInt.vt);
+         CertJsonField(hs, "int_id_i",  NewCRTInt.I);
+
+         /* S-023: the last field has no trailing comma. */
+         {
+            char Escaped[1600];
+
+            WebHtmlEscape(Escaped, sizeof(Escaped), NewCRTInt.S);
+            s_printf(hs->s_stream, "\"int_id_s\":\"%s\"", Escaped);
+         }
 
          s_puts("}", hs->s_stream);
          s_flush(hs->s_stream);
       }
    }
 
-   /* Check for final CRT update request */   
+   /* Check for final CRT update request */
    if ((pMode != NULL) && (0 == strcmp(pMode, "update")))
    {
       if (0 == nUpdateStartDone)
       {
          nUpdateStartDone = 1;
-         
-         /* Hack, start Install task */   
+
+         /* Hack, start Install task */
          OS_TaskCreate(&TCBClient, ClientTaskUpdate, NULL, TASK_IP_ELCAC_PRIORITY,
-                       ClientStack, sizeof(ClientStack), 
+                       ClientStack, sizeof(ClientStack),
                        "ELCAupdate");
-      }                       
+      }
       /* Send No error */
       rc = ELCA_OK;
       JSONSendError(hs, rc);
    }
-   
+
    /* Check for the update result */
    if ((pMode != NULL) && (0 == strcmp(pMode, "result")))
    {
       rc = ELCA_OK;
-      
+
       s_puts("{", hs->s_stream);
 
       s_printf(hs->s_stream, "\"result\":%d", nUpdateResult);
@@ -1489,15 +1619,15 @@ static int cgi_cert (HTTPD_SESSION *hs)
       s_flush(hs->s_stream);
    }
 
-end:  
+end:
 
    IP_JSON_Delete(&JSON);
 
    if (rc != ELCA_OK)
-   {  
+   {
       JSONSendError(hs, rc);
-   }   
-   
+   }
+
    return(0);
 } /* cgi_cert */
 
@@ -1515,7 +1645,7 @@ static const SSI_EXT_LIST_ENTRY SSIList[] =
  */
 static const CGI_LIST_ENTRY CGIList[] =
 {
-   { "cgi-bin/cert.cgi", cgi_cert },
+   { "cgi-bin/cert.cgi", cgi_cert, CGI_PERM_ADMIN       },
 
    {NULL, NULL}
 };
@@ -1537,7 +1667,7 @@ void IP_ELCAC_Init (void)
 {
    IP_WEBS_SSIListAdd((SSI_EXT_LIST_ENTRY*)SSIList);
    IP_WEBS_CGIListAdd((CGI_LIST_ENTRY*)CGIList);
-   
+
    /* Clear all data first */
    memset(KeyData,   0x00, sizeof(KeyData));
    memset(CSRData,   0x00, sizeof(CSRData));
@@ -1558,17 +1688,17 @@ void IP_ELCAC_Init (void)
 void IP_ELCAC_Start (ip_elcac_cb_ready_t callback)
 {
    static int nInitDone = 0;
-   
+
    if (0 == nInitDone)
    {
       ReadyCB = callback;
-   
+
       OS_TaskCreate(&TCBClient, ClientTaskStartup, NULL, TASK_IP_ELCAC_PRIORITY,
-                    ClientStack, sizeof(ClientStack), 
+                    ClientStack, sizeof(ClientStack),
                     "ELCAc");
-                    
+
       nInitDone = 1;
-   }                    
+   }
 
 } /* IP_ELCAC_Start */
 

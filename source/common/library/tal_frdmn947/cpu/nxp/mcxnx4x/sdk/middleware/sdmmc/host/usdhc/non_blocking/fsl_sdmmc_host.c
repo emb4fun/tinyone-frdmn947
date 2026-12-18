@@ -17,7 +17,14 @@
 /*******************************************************************************
  * Definitions
  ******************************************************************************/
-#define SDMMCHOST_TRANSFER_COMPLETE_TIMEOUT (~0U)
+/* S-140: bounded transfer wait - ~0U is osaWaitForever_c, which maps to
+ * OS_WAIT_INFINITE through the TCTS OSA port, so the software wait had no
+ * bound and a stalled SD transfer relied only on the USDHC hardware
+ * CTOE/DTOE interrupts (the S-118 class). 5000 ms covers every real
+ * operation by orders of magnitude; a lost interrupt becomes a clean
+ * kStatus_Fail instead of a device-wide file-access deadlock. */
+/* @@MF */
+#define SDMMCHOST_TRANSFER_COMPLETE_TIMEOUT (5000U)
 #define SDMMCHOST_TRANSFER_CMD_EVENT                                                                                   \
     SDMMC_OSA_EVENT_TRANSFER_CMD_SUCCESS | SDMMC_OSA_EVENT_TRANSFER_CMD_FAIL | SDMMC_OSA_EVENT_TRANSFER_DATA_SUCCESS | \
         SDMMC_OSA_EVENT_TRANSFER_DATA_FAIL

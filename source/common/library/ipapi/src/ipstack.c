@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2013-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2013 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without
@@ -57,6 +57,7 @@
 #include "lwip/dns.h"
 #include "lwip/mld6.h"
 #include "netif/etharp.h"
+#include "psa/crypto.h"
 
 err_t ethernetif_init(struct netif *netif);
 err_t ethernetif1_init(struct netif *netif);
@@ -513,7 +514,14 @@ void IP_IF_MACGet (uint8_t iface, uint8_t *mac, uint8_t size)
 {
    if ((iface < ETH_MAX_IFACE) && (size >= ETHARP_HWADDR_LEN))
    {
-      memcpy(mac, pNetIf[iface]->hwaddr, ETHARP_HWADDR_LEN);
+      if (pNetIf[iface] != NULL)   /* S-125: the same NULL test as the sibling getters */
+      {
+         memcpy(mac, pNetIf[iface]->hwaddr, ETHARP_HWADDR_LEN);
+      }
+      else
+      {
+         memset(mac, 0, ETHARP_HWADDR_LEN);   /* defined fallback, like the 0-defaults of the siblings */
+      }
    }
 } /* IP_IF_MACGet */
 
@@ -711,27 +719,6 @@ int IP_IF_Start (uint8_t iface)
       /* Bring the interface up. */
       netif_set_up(pNetIf[iface]);
       
-#if 0
-{
-      struct netif *netif = pNetIf[iface];
-      ip6_addr_t my_addr;
-
-      IP6_ADDR_PART(&my_addr, 0, 0xFE, 0x80, 0x00, 0x00);
-      IP6_ADDR_PART(&my_addr, 1, 0x00, 0x00, 0x00, 0x00);
-      IP6_ADDR_PART(&my_addr, 2, 0x00, 0x00, 0x00, 0x00);
-      IP6_ADDR_PART(&my_addr, 3, 0x00, 0x00, 0x00, 0x01);
-
-      // Address copy
-      netif->ip6_addr[0].u_addr.ip6.addr[0] = my_addr.addr[0];
-      netif->ip6_addr[0].u_addr.ip6.addr[1] = my_addr.addr[0];
-      netif->ip6_addr[0].u_addr.ip6.addr[2] = my_addr.addr[0];
-      netif->ip6_addr[0].u_addr.ip6.addr[3] = my_addr.addr[0];
-      netif->ip6_addr[0].u_addr.ip6.zone    = my_addr.zone;
-
-      netif_ip6_addr_set_state(netif, 0, IP6_ADDR_TENTATIVE);
-}
-#endif
-
       Error = 0;
    }
 
@@ -952,20 +939,115 @@ void IP_IF_OutputConfig (uint8_t iface)
 /*************************************************************************/
 unsigned long xrand (void)
 {
-   uint32_t Value;
+   uint32_t Value = 0;
 
-   /* Create a new seed for a sequence of pseudo-random numbers */
-   Value  = OS_TimeGet();
-   Value  = Value << 16;
-   Value |= ((MACAddr[0][4] <<  8) | MACAddr[0][5]);
-   srand(Value);
-
-   /* Create the random value */
-   Value  = (rand() & 0xFF) << 24;  /*lint !e701*/
-   Value |= (rand() & 0xFF) << 16;
-   Value |=  rand() & 0xFFFF;
+   /*
+    * S-085: LWIP_RAND (DNS transaction IDs, local ports) is backed
+    * by the hardware RNG - the same source the PSA entropy feeds on.
+    * The old version re-seeded srand() from the tick counter and the
+    * MAC address on every call - both known to any observer - and
+    * corrupted the process-wide rand() state as a side effect.
+    */
+   (void)tal_CPURngHardwarePoll((uint8_t*)&Value, sizeof(Value));
 
    return(Value);
 } /* xrand */
+
+/*************************************************************************/
+/*  Name  : tcp_isn_hook                                                 */
+/*                                                                       */
+/*  Return a TCP initial sequence number per RFC 6528 (S-084).           */
+/*                                                                       */
+/*  In    : local_ip, local_port, remote_ip, remote_port                 */
+/*  Out   : none                                                         */
+/*  Return: Initial sequence number                                      */
+/*************************************************************************/
+static uint8_t      ISNSecret[32] = {0};
+static int          ISNSecretValid = 0;
+static psa_key_id_t ISNKeyId = 0;
+
+u32_t tcp_isn_hook (const void *local_ip, u16_t local_port,
+                    const void *remote_ip, u16_t remote_port)
+{
+   uint8_t  Mac[32] = {0};
+   uint8_t  Tuple[12];
+   uint32_t M;
+   uint32_t Value = 0;
+   const ip_addr_t *lip = (const ip_addr_t *)local_ip;
+   const ip_addr_t *rip = (const ip_addr_t *)remote_ip;
+
+   /*
+    * The per-boot secret is imported once into the PSA key store
+    * (the TOTP code in web_user.c uses the same pattern), drawn
+    * lazily from the hardware RNG - the source the PSA entropy
+    * and, since S-085, LWIP_RAND use. The hook runs under the
+    * lwIP core lock, so the lazy initialisation has no race; if
+    * the PSA store is not up yet, the next connection retries.
+    */
+   if (0 == ISNSecretValid)
+   {
+      if (TAL_OK == tal_CPURngHardwarePoll(ISNSecret, sizeof(ISNSecret)))
+      {
+         psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+
+         psa_set_key_type(&attributes, PSA_KEY_TYPE_HMAC);
+         psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_MESSAGE);
+         psa_set_key_algorithm(&attributes, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+
+         if (PSA_SUCCESS == psa_import_key(&attributes, ISNSecret, sizeof(ISNSecret), &ISNKeyId))
+         {
+            ISNSecretValid = 1;
+
+            /* The secret now lives in the key store only. */
+            memset(ISNSecret, 0x00, sizeof(ISNSecret));
+         }
+      }
+   }
+
+   /*
+    * RFC 6528: ISN = M + F(localport, localaddr, remoteport,
+    * remoteaddr, secret). M advances in ~4 us steps so that the
+    * same connection tuple never reuses an ISN.
+    */
+   M = OS_TimeGet() * 250u;
+
+   if (0 != ISNSecretValid)
+   {
+      size_t MacLen = 0;
+
+      /* The four-tuple, IPv4 addresses in network byte order. */
+      memcpy(&Tuple[0],  &ip_2_ip4(lip)->addr, 4);
+      memcpy(&Tuple[4],  &local_port, 2);
+      memcpy(&Tuple[6],  &ip_2_ip4(rip)->addr, 4);
+      memcpy(&Tuple[10], &remote_port, 2);
+
+      /*
+       * S-084: one-shot PSA MAC - the API shape of Mbed TLS 4.x;
+       * the legacy md HMAC wrappers no longer exist. On failure
+       * the ISN degrades to M alone, the connection is never put
+       * at risk.
+       */
+      if (PSA_SUCCESS == psa_mac_compute(ISNKeyId, PSA_ALG_HMAC(PSA_ALG_SHA_256),
+                                         Tuple, sizeof(Tuple),
+                                         Mac, sizeof(Mac), &MacLen))
+      {
+         Value  = ((uint32_t)Mac[0] << 24) | ((uint32_t)Mac[1] << 16) |
+                  ((uint32_t)Mac[2] << 8)  |  (uint32_t)Mac[3];
+      }
+   }
+   else
+   {
+      /*
+       * Hardware RNG unavailable (never observed in practice - the
+       * TLS layer depends on it): a time/port mix is still less
+       * predictable than the old counter, the connection must not
+       * fail here.
+       */
+      Value  = ((uint32_t)local_port << 16) ^ remote_port;
+      Value ^= M;
+   }
+
+   return(M + Value);
+} /* tcp_isn_hook */
 
 /*** EOF ***/

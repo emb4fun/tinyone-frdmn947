@@ -1,5 +1,5 @@
 /**************************************************************************
-*  Copyright (c) 2019-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2019 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without
@@ -111,12 +111,13 @@ static uint8_t   bROMFSIsPrimary = 0;
 /*                                                                       */
 /*  In    : fd, pBuffer, Size                                            */
 /*  Out   : none                                                         */
-/*  Return: none                                                         */
+/*  Return: bytes read; -1 as soon as the read reports an error or EOF   */
+/*          before the requested size (S-150)                            */
 /*************************************************************************/
-static void ReadBuffer (int fd, uint8_t *pBuffer, uint32_t Size)
+static int ReadBuffer (int fd, uint8_t *pBuffer, uint32_t Size)
 {
    uint32_t Index = 0;
-   uint32_t BytesRead;
+   int      nRead;
 
    do
    {
@@ -124,18 +125,30 @@ static void ReadBuffer (int fd, uint8_t *pBuffer, uint32_t Size)
 
       if (Size > 4096)
       {
-         BytesRead = (uint32_t)_read(fd, &pBuffer[Index], 4096);
+         nRead = _read(fd, &pBuffer[Index], 4096);
       }
       else
       {
-         BytesRead = (uint32_t)_read(fd, &pBuffer[Index], Size);
+         nRead = _read(fd, &pBuffer[Index], Size);
       }
 
-      Index += BytesRead;
-      Size  -= BytesRead;
+      /*
+       * S-150: a failed read returns -1 - used as a byte count it
+       * wrapped the index and the next iteration wrote far out of
+       * bounds; a zero return left the loop spinning forever. Abort
+       * and report the failure to the caller instead.
+       */
+      if (nRead <= 0)
+      {
+         return(-1);
+      }
+
+      Index += (uint32_t)nRead;
+      Size  -= (uint32_t)nRead;
 
    } while (Size != 0);
 
+   return((int)Index);
 } /* ReadBuffer */
 
 /*************************************************************************/
@@ -148,13 +161,30 @@ static void ReadBuffer (int fd, uint8_t *pBuffer, uint32_t Size)
 static int Mount (int fd)
 {
    int      nErr = -1;
+   int      nFileLen;
    uint8_t *pBuffer;
 
-   WebImageSize = (uint32_t)_filelength(fd);
+   /*
+    * S-150: reject a failed or empty length probe before the xmalloc -
+    * a -1 would otherwise become a 4 GB request built from an error
+    * value (the NULL check exists, the sanity check did not).
+    */
+   nFileLen = _filelength(fd);
+   if (nFileLen <= 0)
+   {
+      return(nErr);
+   }
+   WebImageSize    = (uint32_t)nFileLen;
    pWebImageBuffer = (uint8_t*)xmalloc(XM_ID_HEAP, WebImageSize);
    if (pWebImageBuffer != NULL)
    {
-      ReadBuffer(fd, pWebImageBuffer, WebImageSize);
+      if (ReadBuffer(fd, pWebImageBuffer, WebImageSize) < 0)
+      {
+         /* S-150: incomplete or failed read - no mount on partial data */
+         xfree(pWebImageBuffer);
+         pWebImageBuffer = NULL;
+         return(nErr);
+      }
 
       pBuffer = xfile_Mount(pWebImageBuffer, WebImageSize);
       if (pBuffer != NULL)
@@ -200,6 +230,7 @@ static void SDMountCallback (void)
 {
    int       fd;
    uint8_t *pBuffer;
+   int       nFileLen;   /* S-150 */
    uint8_t bIndex = 1;
 
    /*
@@ -222,14 +253,26 @@ static void SDMountCallback (void)
       /*
        * Web image was found
        */
-      WebImageSize = (uint32_t)_filelength(fd);
-      pWebImageBuffer = (uint8_t*)xmalloc(XM_ID_HEAP, WebImageSize);
+      pBuffer = NULL;
+
+      /*
+       * S-150: reject a failed or empty length probe before the xmalloc,
+       * and reject a failed or incomplete image read before the mount -
+       * a partially read web root must never be served.
+       */
+      nFileLen = _filelength(fd);
+      if (nFileLen > 0)
+      {
+         WebImageSize    = (uint32_t)nFileLen;
+         pWebImageBuffer = (uint8_t*)xmalloc(XM_ID_HEAP, WebImageSize);
+      }
       if (pWebImageBuffer != NULL)
       {
          /* Read "xfile" filesystem */
-         ReadBuffer(fd, pWebImageBuffer, WebImageSize);
-
-         pBuffer = xfile_Mount(pWebImageBuffer, WebImageSize);
+         if (ReadBuffer(fd, pWebImageBuffer, WebImageSize) >= 0)
+         {
+            pBuffer = xfile_Mount(pWebImageBuffer, WebImageSize);
+         }
          if (pBuffer != NULL)
          {
             /* Check if the "new buffer" is the correct one */
@@ -342,6 +385,17 @@ static int WebUpload (web_upload_t *pUpload)
    uint32_t dWriteSize;
    XFILE_HEADER *pXfile;
 
+   /*
+    * S-136: web-image uploads can never take effect on the MCX (the
+    * web pages ride inside the firmware image, the XFILE mount is
+    * stubbed). The former path wrote web1.bin/web2.bin and reported
+    * success without any effect - a leftover web1.bin even degraded
+    * the next boot to the fallback pages (the mount-failure branch
+    * of the boot callback). Rejected explicitly now (owner decision,
+    * Option A, 12.12.2026).
+    */
+   return(XFILE_ERROR_NO_WEB);
+
    /* Check file first */
    nErr = xfile_Check(pBuffer, dSize);
    if (0 == nErr)
@@ -351,14 +405,20 @@ static int WebUpload (web_upload_t *pUpload)
       /* Setup header info and open file */
       if (1 == pUpload->bBufferIndex)
       {
-         memcpy(Web1Name, pXfile->DataName, XFILE_HEADER_NAME_SIZE);
+         /* S-135: copy one byte less and terminate - the DataName may
+          * contain no NUL (the S-094 class on the MCX update paths). */
+         memcpy(Web1Name, pXfile->DataName, XFILE_HEADER_NAME_SIZE - 1);
+         Web1Name[XFILE_HEADER_NAME_SIZE - 1] = 0;
          dWeb1Version = pXfile->dDataVersion;
 
          fd = _open("SD0:/etc/web1.bin", _O_BINARY | _O_WRONLY | _O_CREATE_ALWAYS);
       }
       else
       {
-         memcpy(Web2Name, pXfile->DataName, XFILE_HEADER_NAME_SIZE);
+         /* S-135: copy one byte less and terminate - the DataName may
+          * contain no NUL (the S-094 class on the MCX update paths). */
+         memcpy(Web2Name, pXfile->DataName, XFILE_HEADER_NAME_SIZE - 1);
+         Web2Name[XFILE_HEADER_NAME_SIZE - 1] = 0;
          dWeb2Version = pXfile->dDataVersion;
 
          fd = _open("SD0:/etc/web2.bin", _O_BINARY | _O_WRONLY | _O_CREATE_ALWAYS);
@@ -431,14 +491,20 @@ static int FwUploadTemp (web_upload_t *pUpload)
       /* Setup header info and open file */
       if (1 == pUpload->bBufferIndex)
       {
-         memcpy(Fw1Name, Xbin.DataName, XBIN_DATA_NAME_SIZE);
+         /* S-135: copy one byte less and terminate - the DataName may
+          * contain no NUL (the S-094 class on the MCX update paths). */
+         memcpy(Fw1Name, Xbin.DataName, XBIN_DATA_NAME_SIZE - 1);
+         Fw1Name[XBIN_DATA_NAME_SIZE - 1] = 0;
          dFw1Version = Xbin.dDataVersion;
 
          fd = _open("SD0:/etc/fw1.bin", _O_BINARY | _O_WRONLY | _O_CREATE_ALWAYS);
       }
       else
       {
-         memcpy(Fw2Name, Xbin.DataName, XBIN_DATA_NAME_SIZE);
+         /* S-135: copy one byte less and terminate - the DataName may
+          * contain no NUL (the S-094 class on the MCX update paths). */
+         memcpy(Fw2Name, Xbin.DataName, XBIN_DATA_NAME_SIZE - 1);
+         Fw2Name[XBIN_DATA_NAME_SIZE - 1] = 0;
          dFw2Version = Xbin.dDataVersion;
 
          fd = _open("SD0:/etc/fw2.bin", _O_BINARY | _O_WRONLY | _O_CREATE_ALWAYS);
@@ -615,6 +681,15 @@ int fs_UpgradeWeb (uint8_t bIndex)
    /* Check parameter */
    if ((bIndex != 1) && (bIndex != 2)) return(-1);
 
+   /*
+    * S-136: no separate web-image update on the MCX - hard-locked
+    * with an explicit error. The former path ignored the mount
+    * result (fs_xfile_dummy cannot succeed) and wrote the index
+    * file anyway, reporting success without any effect (owner
+    * decision, Option A, 12.12.2026).
+    */
+   return(-1);
+
    /* Open file */
    if (1 == bIndex) fd = _open("SD0:/etc/web1.bin", _O_BINARY | _O_RDONLY);
    if (2 == bIndex) fd = _open("SD0:/etc/web2.bin", _O_BINARY | _O_RDONLY);
@@ -741,7 +816,10 @@ char *fs_WebGetName (uint8_t bIndex)
 
          if (nReadCount == (int)sizeof(Xfile))
          {
-            memcpy(pName, Xfile.DataName, XFILE_HEADER_NAME_SIZE);
+            /* S-135: copy one byte less and terminate - the DataName may
+             * contain no NUL (the S-094 class on the MCX update paths). */
+            memcpy(pName, Xfile.DataName, XFILE_HEADER_NAME_SIZE - 1);
+            pName[XFILE_HEADER_NAME_SIZE - 1] = 0;
          }
       }
       else
@@ -843,7 +921,10 @@ char *fs_FwGetName (uint8_t bIndex)
 
          if (nReadCount == (int)sizeof(Xbin))
          {
-            memcpy(pName, Xbin.DataName, XBIN_DATA_NAME_SIZE);
+            /* S-135: copy one byte less and terminate - the DataName may
+             * contain no NUL (the S-094 class on the MCX update paths). */
+            memcpy(pName, Xbin.DataName, XBIN_DATA_NAME_SIZE - 1);
+            pName[XBIN_DATA_NAME_SIZE - 1] = 0;
          }
       }
       else

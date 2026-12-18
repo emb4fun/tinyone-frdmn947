@@ -1,7 +1,7 @@
 /**************************************************************************
 *  This file is part of the TAL project (Tiny Abstraction Layer)
 *
-*  Copyright (c) 2018-2026 by Michael Fischer (www.emb4fun.de).
+*  Copyright (c) 2018 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
 *  Redistribution and use in source and binary forms, with or without 
@@ -87,6 +87,8 @@ typedef struct _mem_ctx_
    uint32_t     dSize;
    int32_t       UsedRawMemory;
    int32_t       UsedRawMemoryMax;
+   uint32_t     dPoolStart;   /* S-046: lowest pool base address       */
+   uint32_t     dPoolEnd;     /* S-046: end of the highest pool region */
 } mem_ctx_t;   
 
 
@@ -96,6 +98,15 @@ typedef struct _mem_ctx_
 
 #define OBJ_IS_FREE     0x00123456
 #define OBJ_IN_USE      0xFFEEDDCC
+
+/*
+ * S-044: block-end canary against heap overflows. The canary occupies
+ * the last MEM_CANARY_SIZE bytes of every allocated block - inside the
+ * alignment padding, so no header growth and no pointer shift. Planted
+ * in MEMMalloc, verified in MEMFree before any merge arithmetic.
+ */
+#define MEM_CANARY_SIZE 4
+#define MEM_CANARY      0x5AA5C0DE
 
 /*=======================================================================*/
 /*  Definition of all local Data                                         */
@@ -127,10 +138,11 @@ static void *MEMMalloc (tal_mem_id ID, uint32_t dSize)
    mem_hdr_t *pTmp;
 
    /*
-    * Reject a size which would overflow the 16 byte alignment or
-    * the header addition, see S-045 in security-review-findings.md.
+    * Reject a size which would overflow the 16 byte alignment, the
+    * canary budget or the header addition, see S-045/S-044 in
+    * security-review-findings.md.
     */
-   if (dSize > (UINT32_MAX - MEM_ALIGN - sizeof(mem_hdr_t)))
+   if (dSize > (UINT32_MAX - MEM_ALIGN - sizeof(mem_hdr_t) - MEM_CANARY_SIZE))
    {
       return(NULL);
    }
@@ -139,8 +151,9 @@ static void *MEMMalloc (tal_mem_id ID, uint32_t dSize)
    
    if (pFreelist != NULL)
    {
-      /* Align size to 16 */
-      dSize  = (dSize + 15) & ~15;
+      /* Align size to 16, keep room for the block-end canary (S-044):
+         only requests already aligned to 16 grow, by exactly 16. */
+      dSize  = (dSize + MEM_CANARY_SIZE + 15) & ~15;
       
       /* Added header info */
       dSize += sizeof(mem_hdr_t);
@@ -197,6 +210,10 @@ static void *MEMMalloc (tal_mem_id ID, uint32_t dSize)
       {
          pMem->pNext = NULL;
          pMem->dSize = dSize;
+
+         /* S-044: plant the block-end canary - all carve paths end here */
+         *(uint32_t*)((uint32_t)pMem + dSize - MEM_CANARY_SIZE) = MEM_CANARY;
+
          p = (void*)((uint32_t)pMem + sizeof(mem_hdr_t));
       }
    }
@@ -244,6 +261,8 @@ static void *MEMCalloc (tal_mem_id ID, uint32_t dSize)
    p = MEMMalloc(ID, dSize);
    if (p != NULL)
    {
+      /* Zero only the requested size: the S-044 canary sits in the
+         alignment padding BEYOND dSize and must survive this. */
       memset(p, 0, dSize);
    }
    
@@ -279,7 +298,6 @@ static void MEMFree (void *pBuffer)
       {
          /* This is not a memory object which is in used */
          goto MEMFreeEnd;  /*lint !e801*/
-         //return;
       }
 
       /* Get list ID */
@@ -288,7 +306,47 @@ static void MEMFree (void *pBuffer)
       {
          /* Wrong list ID */
          goto MEMFreeEnd;  /*lint !e801*/
-         //return;
+      }
+
+      /*
+       * S-046: pool-bounds check. A pointer outside the owning pool's
+       * address range can never be a valid block of this allocator -
+       * forged or stale pointers that happen to carry OBJ_IN_USE and a
+       * valid list ID in user data stop HERE, before the canary check
+       * below computes a read address from the (untrusted) dSize. The
+       * free is rejected, not fatal: a bogus free() must not take the
+       * device down, but it must not touch the free list either.
+       */
+      if (((uint32_t)pMem < MemList[dListID].dPoolStart) ||
+          ((uint32_t)pMem >= MemList[dListID].dPoolEnd))
+      {
+         goto MEMFreeEnd;  /*lint !e801*/
+      }
+
+      /*
+       * S-044: verify the block-end canary BEFORE any merge arithmetic
+       * uses pMem->dSize. The canary position derives from the block's
+       * OWN header, which lies below the data and is untouched by a
+       * forward overflow - the overflow has to trample the canary
+       * itself before it can reach the neighbour's header.
+       *
+       * Deliberately NOT TAL_ASSERT: that macro compiles away when
+       * TAL_NO_ASSERT is defined (taldebug.h), but this check must
+       * stay alive in EVERY build. The reaction is therefore an
+       * explicit branch with the S-052/S-056 policy: debug halt for
+       * the debugger, release reset, no print (owner decision
+       * 13.12.2026).
+       */
+      if (*(uint32_t*)((uint32_t)pMem + pMem->dSize - MEM_CANARY_SIZE) != MEM_CANARY)
+      {
+#if defined(__DEBUG__)
+         while (1)
+         {
+            __asm__ ("nop");
+         }
+#else
+         tal_BoardReset();
+#endif
       }
 
       /* Set free marker */   
@@ -406,7 +464,13 @@ static size_t MEMGetUsedSize (void *p)
 
    if (OBJ_IN_USE == pOld->dObject)
    {
-      if (pOld->dSize > sizeof(mem_hdr_t))
+      /*
+       * S-044: a corrupted block is "not a valid block" (size 0, the
+       * S-043/S-045 contract); the free which follows in realloc then
+       * raises the fatal canary assert.
+       */
+      if ((pOld->dSize > sizeof(mem_hdr_t)) &&
+          (*(uint32_t*)((uint32_t)pOld + pOld->dSize - MEM_CANARY_SIZE) == MEM_CANARY))
       {
          UsedSize = (size_t)(pOld->dSize - sizeof(mem_hdr_t));
       }
@@ -451,6 +515,18 @@ static void MEMAdd (tal_mem_id ID, void *pBuffer, uint32_t dSize)
       memset((void*)dAddress, 0x00, dSize);
 
       MemList[ID].dSize += dSize;
+
+      /* S-046: track the pool bounds so MEMFree can reject foreign
+         pointers. Multiple regions of one ID extend the span from the
+         lowest start to the highest end. */
+      if ((0 == MemList[ID].dPoolEnd) || (dAddress < MemList[ID].dPoolStart))
+      {
+         MemList[ID].dPoolStart = dAddress;
+      }
+      if (dAddress + dSize > MemList[ID].dPoolEnd)
+      {
+         MemList[ID].dPoolEnd = dAddress + dSize;
+      }
    
       pMem = (mem_hdr_t*)dAddress;
       pMem->pNext = NULL;
@@ -460,6 +536,12 @@ static void MEMAdd (tal_mem_id ID, void *pBuffer, uint32_t dSize)
       pMem->dObject = OBJ_IN_USE;
       
       pMem = (mem_hdr_t*)((uint32_t)pMem + sizeof(mem_hdr_t));
+
+      /*
+       * S-044: the initial pool block carries a canary too - the
+       * MEMFree below checks it, and the memset above left zeros.
+       */
+      *(uint32_t*)(dAddress + dSize - MEM_CANARY_SIZE) = MEM_CANARY;
 
       MEMFree(pMem);
    }      

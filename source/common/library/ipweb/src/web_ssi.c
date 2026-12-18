@@ -2,32 +2,32 @@
 *  Copyright (c) 2015 by Michael Fischer (www.emb4fun.de).
 *  All rights reserved.
 *
-*  Redistribution and use in source and binary forms, with or without 
-*  modification, are permitted provided that the following conditions 
+*  Redistribution and use in source and binary forms, with or without
+*  modification, are permitted provided that the following conditions
 *  are met:
-*  
-*  1. Redistributions of source code must retain the above copyright 
+*
+*  1. Redistributions of source code must retain the above copyright
 *     notice, this list of conditions and the following disclaimer.
 *
 *  2. Redistributions in binary form must reproduce the above copyright
-*     notice, this list of conditions and the following disclaimer in the 
+*     notice, this list of conditions and the following disclaimer in the
 *     documentation and/or other materials provided with the distribution.
 *
-*  3. Neither the name of the author nor the names of its contributors may 
-*     be used to endorse or promote products derived from this software 
+*  3. Neither the name of the author nor the names of its contributors may
+*     be used to endorse or promote products derived from this software
 *     without specific prior written permission.
 *
-*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS 
-*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT 
-*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS 
-*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL 
-*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, 
-*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
-*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS 
-*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED 
-*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, 
-*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF 
-*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF 
+*  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+*  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+*  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+*  FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+*  THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+*  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+*  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+*  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+*  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+*  OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF
+*  THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 *  SUCH DAMAGE.
 *
 ***************************************************************************
@@ -61,11 +61,11 @@
 #include <pro/uhttp/uhttpd.h>
 #include <pro/uhttp/streamio.h>
 
-#if !defined(IP_WEB_SSI_EXT_CST) 
+#if !defined(IP_WEB_SSI_EXT_CST)
 #define _IP_WEB_SSI_EXT_CST   0
 #else
 #define _IP_WEB_SSI_EXT_CST   IP_WEB_SSI_EXT_CST
-#endif  
+#endif
 
 #if !defined(IP_WEB_UPLOAD_MODE_SD_TEMP)
 #define _IP_WEB_UPLOAD_MODE_SD_TEMP    0
@@ -108,6 +108,41 @@ static SSI_EXT_LIST_ENTRY *ListTable[MAX_SSI_LIST_ENTRY];
 /*=======================================================================*/
 
 /*************************************************************************/
+/*  WebHtmlEscape                                                        */
+/*                                                                       */
+/*  S-073: the shared HTML output encoder of the SSI substitution        */
+/*  boundary - every SSI value that is not a compile-time constant is    */
+/*  written through it (escaped by default; the constants are the        */
+/*  explicit opt-out). First applied with S-115 for the TNP device list */
+/*  fields.                                                              */
+/*                                                                       */
+/*  In    : pDst, dSize, pSrc                                            */
+/*  Out   : pDst                                                         */
+/*  Return: none                                                         */
+/*************************************************************************/
+void WebHtmlEscape (char *pDst, size_t dSize, const char *pSrc)
+{
+   char *p = pDst;
+
+   if ((pDst == NULL) || (dSize < 7))
+   {
+      return;
+   }
+
+   while ((*pSrc != 0) && ((size_t)(p - pDst) < (dSize - 7)))
+   {
+      if      (*pSrc == '<') { strcpy(p, "&lt;");   p += 4; }
+      else if (*pSrc == '>') { strcpy(p, "&gt;");   p += 4; }
+      else if (*pSrc == '"') { strcpy(p, "&quot;"); p += 6; }
+      else if (*pSrc == '&') { strcpy(p, "&amp;");  p += 5; }
+      else                   { *p++ = *pSrc; }
+      pSrc++;
+   }
+
+   *p = 0;
+}
+
+/*************************************************************************/
 /*  TNPTable                                                             */
 /*                                                                       */
 /*  In    : hs, nListAll                                                 */
@@ -116,13 +151,14 @@ static SSI_EXT_LIST_ENTRY *ListTable[MAX_SSI_LIST_ENTRY];
 /*************************************************************************/
 static void TNPTable (HTTPD_SESSION *hs, int nListAll)
 {
-   char        String[80];
+   char        String[256];
+   char        Escaped[200];
    char        IPAddress[16];
    IP_TNP_INFO TNPInfo;
    int         Err;
    uint16_t    Index;
 
-   Index = 0;   
+   Index = 0;
    while(1)
    {
       Err = IP_TNP_DeviceGet(Index, &TNPInfo);
@@ -131,7 +167,7 @@ static void TNPTable (HTTPD_SESSION *hs, int nListAll)
          break;
       }
       else
-      {      
+      {
          if (0 == (Index & 0x01))
          {
             s_printf(hs->s_stream, "<tr>\r\n");
@@ -140,9 +176,9 @@ static void TNPTable (HTTPD_SESSION *hs, int nListAll)
          {
             s_printf(hs->s_stream, "<tr class=\"dim\">\r\n");
          }
-         
+
          s_printf(hs->s_stream, "  <td>&nbsp;</td>\r\n");
-         
+
          /* MAC address */
          snprintf(String, sizeof(String), "%02X:%02X:%02X:%02X:%02X:%02X",
                   TNPInfo.bMACAddress[0], TNPInfo.bMACAddress[1],
@@ -153,38 +189,41 @@ static void TNPTable (HTTPD_SESSION *hs, int nListAll)
 
          /* IP address */
          htoa(TNPInfo.dAddress, IPAddress, sizeof(IPAddress));
-         
+
          if( (TNPInfo.dAddress != IP_IF_AddrGet(0)) || (1 == nListAll))
          {
             /* Check if mDNS name is available */
             if (TNPInfo.MDNSName[0] != 0)
             {
-               /* Use mDNS name */
-               snprintf(String, sizeof(String), "<a href=\"//%s\">%s</a>&nbsp;</td>\n", TNPInfo.MDNSName, IPAddress);
+               /* Use mDNS name, HTML-escaped (S-115) */
+               WebHtmlEscape(Escaped, sizeof(Escaped), TNPInfo.MDNSName);
+               snprintf(String, sizeof(String), "<a href=\"//%s\">%s</a>&nbsp;</td>\n", Escaped, IPAddress);
             }
             else
             {
                /* Use IP address */
                snprintf(String, sizeof(String), "<a href=\"//%s\">%s</a>&nbsp;</td>\n", IPAddress, IPAddress);
-            }   
+            }
             s_printf(hs->s_stream, "  <td>%s</td>\r\n", String);
          }
          else
          {
             s_printf(hs->s_stream, "  <td>%s</td>\r\n", IPAddress);
-         }   
+         }
          s_printf(hs->s_stream, "  <td>&nbsp;</td>\r\n");
-         
-         /* Hostname */
-         s_printf(hs->s_stream, "  <td>%s</td>\r\n", TNPInfo.Name);
+
+         /* Hostname, HTML-escaped (S-115) */
+         WebHtmlEscape(Escaped, sizeof(Escaped), TNPInfo.Name);
+         s_printf(hs->s_stream, "  <td>%s</td>\r\n", Escaped);
          s_printf(hs->s_stream, "  <td>&nbsp;</td>\r\n");
-         
+
          /* FW version */
          s_printf(hs->s_stream, "  <td>%d.%02d</td>\r\n", TNPInfo.dFWVersion / 100, TNPInfo.dFWVersion % 100);
          s_printf(hs->s_stream, "  <td>&nbsp;</td>\r\n");
-         
-         /* Location */
-         s_printf(hs->s_stream, "  <td>%s</td>\r\n", TNPInfo.Location);
+
+         /* Location, HTML-escaped (S-115) */
+         WebHtmlEscape(Escaped, sizeof(Escaped), TNPInfo.Location);
+         s_printf(hs->s_stream, "  <td>%s</td>\r\n", Escaped);
          s_printf(hs->s_stream, "  <td>&nbsp;</td>\r\n");
          s_printf(hs->s_stream, "</tr>\r\n");
 
@@ -193,7 +232,7 @@ static void TNPTable (HTTPD_SESSION *hs, int nListAll)
 
       Index++;
    }
-   
+
    IP_TNP_SendRequest(0);
 
 } /* TNPTable */
@@ -223,7 +262,8 @@ static int sys_boot_time (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_shortname (HTTPD_SESSION *hs)
 {
-   s_printf(hs->s_stream, etc_ShortNameGet());
+   /* S-067: configuration strings are data, never a format string. */
+   s_printf(hs->s_stream, "%s", etc_ShortNameGet());
 
    s_flush(hs->s_stream);
 
@@ -239,7 +279,8 @@ static int sys_shortname (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_longname (HTTPD_SESSION *hs)
 {
-   s_printf(hs->s_stream, etc_LongNameGet());
+   /* S-067: configuration strings are data, never a format string. */
+   s_printf(hs->s_stream, "%s", etc_LongNameGet());
 
    s_flush(hs->s_stream);
 
@@ -255,7 +296,12 @@ static int sys_longname (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_location (HTTPD_SESSION *hs)
 {
-   s_printf(hs->s_stream, etc_LocationGet());
+   char Escaped[128];
+
+   /* S-067: configuration strings are data, never a format string. */
+   /* S-073: the location is NVM-stored and TNP-writable - escape it. */
+   WebHtmlEscape(Escaped, sizeof(Escaped), etc_LocationGet());
+   s_printf(hs->s_stream, "%s", Escaped);
 
    s_flush(hs->s_stream);
 
@@ -288,7 +334,7 @@ static int sys_fw_name (HTTPD_SESSION *hs)
 static int sys_fw_ver (HTTPD_SESSION *hs)
 {
    uint16_t Version = PROJECT_VER_NUMBER; /*lint !e845*/
-   
+
    s_printf(hs->s_stream, "%d.%02d", Version / 100, Version % 100);
 
    s_flush(hs->s_stream);
@@ -331,17 +377,17 @@ static int sys_web_name (HTTPD_SESSION *hs)
 static int sys_web_ver (HTTPD_SESSION *hs)
 {
    uint32_t dVersion;
-   
+
 #if (_IP_WEB_ROMFS_IS_PRIMARY >= 1)
    dVersion = romfs_GetVersion();
-#else   
+#else
 #if (_IP_WEB_UPLOAD_MODE_SD_TEMP == 0)
    dVersion = xfile_GetVersion();
 #else
    dVersion = romfs_GetVersion();
 #endif
 #endif
-   
+
    if (dVersion < 10000)
    {
       s_printf(hs->s_stream, "%d.%02d", dVersion / 100, dVersion % 100);
@@ -349,12 +395,12 @@ static int sys_web_ver (HTTPD_SESSION *hs)
    else
    {
       uint32_t dDigit1, dDigit2, dDigit3;
-      
+
       dDigit1  = dVersion / 10000;
       dVersion = dVersion % 10000;
       dDigit2  = dVersion / 100;
       dDigit3  = dVersion % 100;
-      
+
       s_printf(hs->s_stream, "%02d.%02d.%02d", dDigit1, dDigit2, dDigit3);
    }
 
@@ -372,7 +418,11 @@ static int sys_web_ver (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_web1_name (HTTPD_SESSION *hs)
 {
-   s_puts(fs_WebGetName(1), hs->s_stream);
+   char Escaped[128];
+
+   /* S-073: the image DataName is attacker-chosen image content. */
+   WebHtmlEscape(Escaped, sizeof(Escaped), fs_WebGetName(1));
+   s_puts(Escaped, hs->s_stream);
 
    s_flush(hs->s_stream);
 
@@ -389,7 +439,7 @@ static int sys_web1_name (HTTPD_SESSION *hs)
 static int sys_web1_ver (HTTPD_SESSION *hs)
 {
    uint32_t dVersion = fs_WebGetVersion(1);
-   
+
    if (dVersion < 10000)
    {
       s_printf(hs->s_stream, "%d.%02d", dVersion / 100, dVersion % 100);
@@ -397,12 +447,12 @@ static int sys_web1_ver (HTTPD_SESSION *hs)
    else
    {
       uint32_t dDigit1, dDigit2, dDigit3;
-      
+
       dDigit1  = dVersion / 10000;
       dVersion = dVersion % 10000;
       dDigit2  = dVersion / 100;
       dDigit3  = dVersion % 100;
-      
+
       s_printf(hs->s_stream, "%02d.%02d.%02d", dDigit1, dDigit2, dDigit3);
    }
 
@@ -420,7 +470,11 @@ static int sys_web1_ver (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_web2_name (HTTPD_SESSION *hs)
 {
-   s_puts(fs_WebGetName(2), hs->s_stream);
+   char Escaped[128];
+
+   /* S-073: the image DataName is attacker-chosen image content. */
+   WebHtmlEscape(Escaped, sizeof(Escaped), fs_WebGetName(2));
+   s_puts(Escaped, hs->s_stream);
 
    s_flush(hs->s_stream);
 
@@ -437,7 +491,7 @@ static int sys_web2_name (HTTPD_SESSION *hs)
 static int sys_web2_ver (HTTPD_SESSION *hs)
 {
    uint32_t dVersion = fs_WebGetVersion(2);
-   
+
    if (dVersion < 10000)
    {
       s_printf(hs->s_stream, "%d.%02d", dVersion / 100, dVersion % 100);
@@ -445,12 +499,12 @@ static int sys_web2_ver (HTTPD_SESSION *hs)
    else
    {
       uint32_t dDigit1, dDigit2, dDigit3;
-      
+
       dDigit1  = dVersion / 10000;
       dVersion = dVersion % 10000;
       dDigit2  = dVersion / 100;
       dDigit3  = dVersion % 100;
-      
+
       s_printf(hs->s_stream, "%02d.%02d.%02d", dDigit1, dDigit2, dDigit3);
    }
 
@@ -468,7 +522,11 @@ static int sys_web2_ver (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_fw1_name (HTTPD_SESSION *hs)
 {
-   s_puts(fs_FwGetName(1), hs->s_stream);
+   char Escaped[128];
+
+   /* S-073: the image DataName is attacker-chosen image content. */
+   WebHtmlEscape(Escaped, sizeof(Escaped), fs_FwGetName(1));
+   s_puts(Escaped, hs->s_stream);
 
    s_flush(hs->s_stream);
 
@@ -485,11 +543,11 @@ static int sys_fw1_name (HTTPD_SESSION *hs)
 static int sys_fw1_ver (HTTPD_SESSION *hs)
 {
    uint32_t dVersion = fs_FwGetVersion(1);
-   
+
    if (dVersion != 0)
    {
       s_printf(hs->s_stream, "%d.%02d", dVersion / 100, dVersion % 100);
-   }      
+   }
 
    s_flush(hs->s_stream);
 
@@ -505,7 +563,11 @@ static int sys_fw1_ver (HTTPD_SESSION *hs)
 /*************************************************************************/
 static int sys_fw2_name (HTTPD_SESSION *hs)
 {
-   s_puts(fs_FwGetName(2), hs->s_stream);
+   char Escaped[128];
+
+   /* S-073: the image DataName is attacker-chosen image content. */
+   WebHtmlEscape(Escaped, sizeof(Escaped), fs_FwGetName(2));
+   s_puts(Escaped, hs->s_stream);
 
    s_flush(hs->s_stream);
 
@@ -522,11 +584,11 @@ static int sys_fw2_name (HTTPD_SESSION *hs)
 static int sys_fw2_ver (HTTPD_SESSION *hs)
 {
    uint32_t dVersion = fs_FwGetVersion(2);
-   
+
    if (dVersion != 0)
    {
       s_printf(hs->s_stream, "%d.%02d", dVersion / 100, dVersion % 100);
-   }      
+   }
 
    s_flush(hs->s_stream);
 
@@ -563,14 +625,14 @@ static int sys_uptime (HTTPD_SESSION *hs)
    int      Hour = 0;
    int      Min  = 0;
    int      Sec  = 0;
-   
+
    Day     = (int)(Uptime / 86400); /*lint !e838*/
    Uptime %= 86400;
    Hour    = (int)(Uptime / 3600);  /*lint !e838*/
    Uptime %= 3600;
    Min     = (int)(Uptime / 60);    /*lint !e838*/
    Sec     = (int)(Uptime % 60);    /*lint !e838*/
-   
+
    s_printf(hs->s_stream, "%dd %02dh %02dm %02ds", Day, Hour, Min, Sec);
 
    s_flush(hs->s_stream);
@@ -586,7 +648,7 @@ static int sys_uptime (HTTPD_SESSION *hs)
 /*  Return: 0 = OK / -1 = ERROR                                          */
 /*************************************************************************/
 static int sys_up_name (HTTPD_SESSION *hs)
-{          
+{
    s_printf(hs->s_stream, "%s", LastUpdateName);
    s_flush(hs->s_stream);
 
@@ -601,7 +663,7 @@ static int sys_up_name (HTTPD_SESSION *hs)
 /*  Return: 0 = OK / -1 = ERROR                                          */
 /*************************************************************************/
 static int sys_up_err (HTTPD_SESSION *hs)
-{          
+{
    s_printf(hs->s_stream, "%d", LastUpdateError);
    s_flush(hs->s_stream);
 
@@ -618,8 +680,8 @@ static int sys_up_err (HTTPD_SESSION *hs)
 static int sys_ip_mac (HTTPD_SESSION *hs)
 {
    char MACAddr[6];
-   
-   IP_IF_MACGet(0, (uint8_t*)MACAddr, sizeof(MACAddr));   
+
+   IP_IF_MACGet(0, (uint8_t*)MACAddr, sizeof(MACAddr));
    s_printf(hs->s_stream, "%02X:%02X:%02X:%02X:%02X:%02X",
             MACAddr[0], MACAddr[1], MACAddr[2], MACAddr[3], MACAddr[4], MACAddr[5]);
 
@@ -638,7 +700,7 @@ static int sys_ip_mac (HTTPD_SESSION *hs)
 static int sys_ip_addr (HTTPD_SESSION *hs)
 {
    char String[16];
-   
+
    htoa(IP_IF_AddrGet(0), String, sizeof(String));
    s_puts(String, hs->s_stream);
 
@@ -657,7 +719,7 @@ static int sys_ip_addr (HTTPD_SESSION *hs)
 static int sys_ip_mask (HTTPD_SESSION *hs)
 {
    char String[16];
-   
+
    htoa(IP_IF_MaskGet(0), String, sizeof(String));
    s_puts(String, hs->s_stream);
 
@@ -676,7 +738,7 @@ static int sys_ip_mask (HTTPD_SESSION *hs)
 static int sys_ip_gate (HTTPD_SESSION *hs)
 {
    char String[16];
-   
+
    htoa(IP_IF_GWGet(0), String, sizeof(String));
    s_puts(String, hs->s_stream);
 
@@ -695,7 +757,7 @@ static int sys_ip_gate (HTTPD_SESSION *hs)
 static int sys_ip_dhcp (HTTPD_SESSION *hs)
 {
    char String[16];
-   
+
    htoa(IP_DHCP_ServerGet(0), String, sizeof(String));
    s_puts(String, hs->s_stream);
 
@@ -714,7 +776,7 @@ static int sys_ip_dhcp (HTTPD_SESSION *hs)
 static int sys_ip_dns (HTTPD_SESSION *hs)
 {
    char String[16];
-   
+
    htoa(IP_DNS_ServerGet(0), String, sizeof(String));
    s_puts(String, hs->s_stream);
 
@@ -733,7 +795,7 @@ static int sys_ip_dns (HTTPD_SESSION *hs)
 static int sys_ip_dns_sec (HTTPD_SESSION *hs)
 {
    char String[16];
-   
+
    htoa(IP_DNS_ServerGet(1), String, sizeof(String));
    s_puts(String, hs->s_stream);
 
@@ -752,7 +814,7 @@ static int sys_ip_dns_sec (HTTPD_SESSION *hs)
 static int sys_ip_syslog (HTTPD_SESSION *hs)
 {
    char String[16];
-   
+
    htoa(IP_SYSL_ServerGet(0), String, sizeof(String));
    s_puts(String, hs->s_stream);
 
@@ -772,7 +834,7 @@ static int sys_ip_cfg_addr (HTTPD_SESSION *hs)
 {
    char   String[16];
    NVM_IP IP;
-   
+
    nvm_IPGet(&IP);
 
    htoa(IP.dIPAddr, String, sizeof(String));
@@ -799,7 +861,7 @@ static int sys_ip_dhcp_chk (HTTPD_SESSION *hs)
    else
    {
       s_printf(hs->s_stream, "0");
-   }      
+   }
 
    s_flush(hs->s_stream);
 
@@ -822,7 +884,7 @@ static int sys_ip_tnpes_chk (HTTPD_SESSION *hs)
    else
    {
       s_printf(hs->s_stream, "0");
-   }      
+   }
 
    s_flush(hs->s_stream);
 
@@ -874,7 +936,7 @@ static int sys_time_date (HTTPD_SESSION *hs)
 
    s_printf(hs->s_stream, "%02d.%02d.%04d",
             TM.tm_mday, TM.tm_mon+1, TM.tm_year+1900);
-               
+
    s_flush(hs->s_stream);
 
    return(0);
@@ -897,7 +959,7 @@ static int sys_time_time (HTTPD_SESSION *hs)
 
    s_printf(hs->s_stream, "%02d:%02d:%02d",
             TM.tm_hour, TM.tm_min, TM.tm_sec);
-               
+
    s_flush(hs->s_stream);
 
    return(0);
@@ -913,7 +975,7 @@ static int sys_time_time (HTTPD_SESSION *hs)
 static int sys_time_zone (HTTPD_SESSION *hs)
 {
    int32_t Offset = OS_TimezoneMinGet();
-   
+
    if (Offset >= 0)
    {
       s_printf(hs->s_stream, "GMT+%02d:%02d", Offset/60, Offset%60);
@@ -922,7 +984,7 @@ static int sys_time_zone (HTTPD_SESSION *hs)
    {
       Offset = abs(Offset);
       s_printf(hs->s_stream, "GMT-%02d:%02d", Offset/60, Offset%60);
-   }   
+   }
 
    s_flush(hs->s_stream);
 
@@ -955,7 +1017,7 @@ static int sys_time_zone_id (HTTPD_SESSION *hs)
 static int sys_time_dst (HTTPD_SESSION *hs)
 {
    int32_t Offset = OS_TimezoneDstSecGet();
-   
+
    if (0 == Offset)
    {
       s_printf(hs->s_stream, "0");
@@ -963,8 +1025,8 @@ static int sys_time_dst (HTTPD_SESSION *hs)
    else
    {
       s_printf(hs->s_stream, "1");
-   }      
-   
+   }
+
    s_flush(hs->s_stream);
 
    return(0);
@@ -980,7 +1042,7 @@ static int sys_time_dst (HTTPD_SESSION *hs)
 static int sys_time_dst_checked (HTTPD_SESSION *hs)
 {
    int32_t Offset = OS_TimezoneDstSecGet();
-   
+
    if (0 == Offset)
    {
       s_printf(hs->s_stream, "");
@@ -988,8 +1050,8 @@ static int sys_time_dst_checked (HTTPD_SESSION *hs)
    else
    {
       s_printf(hs->s_stream, "checked");
-   }      
-   
+   }
+
    s_flush(hs->s_stream);
 
    return(0);
@@ -1011,7 +1073,7 @@ static int sys_ntp_chk (HTTPD_SESSION *hs)
    else
    {
       s_printf(hs->s_stream, "0");
-   }      
+   }
 
    s_flush(hs->s_stream);
 
@@ -1050,7 +1112,7 @@ static int sys_ntp_manual_ip (HTTPD_SESSION *hs)
 static int sys_ntp_ip (HTTPD_SESSION *hs)
 {
    char String[16];
-   
+
    htoa(IP_SNTP_ServerGet(), String, sizeof(String));
    s_puts(String, hs->s_stream);
 
@@ -1082,7 +1144,7 @@ static const SSI_EXT_LIST_ENTRY SSIList[] =
 {
    { "sys_boot_time",            sys_boot_time          },
 
-   /* General system variables */ 
+   /* General system variables */
    { "sys_shortname",            sys_shortname          },
    { "sys_longname",             sys_longname           },
    { "sys_location",             sys_location           },
@@ -1126,16 +1188,16 @@ static const SSI_EXT_LIST_ENTRY SSIList[] =
    { "sys_time_dst",             sys_time_dst           },
    { "sys_time_dst_checked",     sys_time_dst_checked   },
 
-   /* SNTP client variables */   
+   /* SNTP client variables */
    { "sys_ntp_chk",              sys_ntp_chk            },
    { "sys_ntp_manual_ip",        sys_ntp_manual_ip      },
    { "sys_ntp_ip",               sys_ntp_ip             },
    { "sys_ntp_refresh",          sys_ntp_refresh        },
-      
+
 #if (_IP_WEB_SSI_EXT_CST >= 1)
    WEB_SSI_EXT_CST
-#endif   
-      
+#endif
+
    {NULL, NULL}
 };
 
@@ -1153,9 +1215,9 @@ static const SSI_EXT_LIST_ENTRY SSIList[] =
 void IP_WEBS_SSIInit (void)
 {
    memset(ListTable, 0x00, sizeof(ListTable));
-   
+
    IP_WEBS_SSIListAdd((SSI_EXT_LIST_ENTRY*)SSIList);
-   
+
 } /* IP_WEBS_SSIInit */
 
 /*************************************************************************/
@@ -1168,13 +1230,13 @@ void IP_WEBS_SSIInit (void)
 void IP_WEBS_SSIListAdd (SSI_EXT_LIST_ENTRY *pList)
 {
    uint16_t Index;
-   
+
    for(Index = 0; Index < MAX_SSI_LIST_ENTRY; Index++)
    {
       if (0 == ListTable[Index])
       {
          ListTable[Index] = pList;
-         break;   
+         break;
       }
    }
 
@@ -1204,16 +1266,16 @@ int HttpSsiParseExt (HTTPD_SESSION *hs, char *buf, int len)
    int                  res = -1;
    uint16_t             ListIndex = 0;
    SSI_EXT_LIST_ENTRY *pList;
-   
+
    buf[len] = 0;
 
-   /* Loop over the registered lists */   
+   /* Loop over the registered lists */
    while ((ListIndex != MAX_SSI_LIST_ENTRY) && (ListTable[ListIndex] != NULL))
    {
       /* Get list */
-      pList = ListTable[ListIndex];   
+      pList = ListTable[ListIndex];
 
-      /* Loop over the actual list */   
+      /* Loop over the actual list */
       while(pList->Var != NULL)
       {
          if (0 == strcasecmp(pList->Var, buf))
@@ -1222,15 +1284,15 @@ int HttpSsiParseExt (HTTPD_SESSION *hs, char *buf, int len)
             return(res);
             break;   /*lint !e527*/
          }
-         
+
          /* Switch to next entry inside the list */
          pList++;
       }
-    
-      /* Switch to next list */  
+
+      /* Switch to next list */
       ListIndex++;
-   }      
-   
+   }
+
    return(-1);
 } /* HttpSsiParseExt */
 
