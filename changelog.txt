@@ -37,6 +37,20 @@
    Detailed information can be found under:
    source/doc/reviews/security-review-report-v142.md
 
+   The MCX tree carries the complete v1.41/v1.42 fix wave of the shared
+   sources - the security-fix carriers are byte-identical to the AM335x
+   tree (see the Cortex-M port review). The findings below are contained
+   in this release with the shared sources and are described in detail in
+   the report (S-082 and S-083 are CPSW-specific and do not apply here):
+
+     S-003 S-004 S-005 S-006 S-008 S-009 S-011 S-012 S-014 S-016 S-017
+     S-018 S-019 S-020 S-021 S-022 S-023 S-028 S-029 S-030 S-034 S-035
+     S-040 S-057 S-059 S-060 S-064 S-065 S-066 S-067 S-070 S-071 S-072
+     S-073 S-074 S-075 S-076 S-077 S-078 S-084 S-085 S-086 S-088 S-092
+     S-095 S-097 S-098 S-099 S-100 S-103 S-105 S-107 S-108 S-112 S-113
+     S-115 S-116 S-119 S-120 S-121 S-123 S-124 S-125 S-134 S-152
+
+
    * Closed the fsapi descriptor validation gap (S-117): all six
      wrapper functions guarded only fd < MAX_OPEN_FILES, so the API
      accepted exactly what its own _open returns on failure: a
@@ -91,10 +105,12 @@
      _IP_WEB_SID_SUPPORT == 0 links demo stubs that accept every
      credential - a release build now aborts with an #error
      unless a debug/demo configuration is built (same
-     release-gate class as the S-044 canary policy). cert.c and
-     web_user.c are divergent files, every edit applied to both
-     trees individually; web_ssl.c and the dummy backends
-     mirrored.
+     release-gate class as the S-044 canary policy). cert.c differs
+     between the two trees in its licence-header formatting only -
+     the normalised code is identical; web_user.c is byte-identical.
+     fs.c stays the deliberately diverged update file, every edit
+     applied to both trees individually; web_ssl.c and the dummy
+     backends mirrored.
    * Closed the read-error-as-byte-count pair in the file serving
      paths (S-150, S-162): fs.c ReadBuffer used the raw _read()
      result as an unsigned byte count - a failed read (-1) wrapped

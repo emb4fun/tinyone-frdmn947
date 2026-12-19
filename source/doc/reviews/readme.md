@@ -2,10 +2,16 @@
 
 This directory contains the security review documentation of the TinyONE
 project (bare-metal firmware, cooperative TinyCTS RTOS, lwIP, uHTTP, mbed TLS,
-plus the web GUI). The consolidated result is
-`security-review-report-v142.md`; the authoritative per-finding record
-(the findings registry with its audit trail) is an internal document and
-is not part of the published set.
+plus the web GUI). The documentation set is shared by both targets of the
+project: the BeagleBone Black / TI AM335x firmware (`tinyone`) and the NXP
+FRDM-MCXN947 port (`tinyone-frdmn947`) - the report describes the AM335x
+baseline, while the port-specific deltas and the findings S-135...S-142 are
+documented in `mcx-port-review.md`. The consolidated result is
+`security-review-report-v142.md` (rev2, 19.12.2026 - the complete documented
+finding set was re-verified in an independent white-box pass; the revision and
+verification-basis lines in the report header state what changed and on which
+basis); the authoritative per-finding record (the findings registry with its
+audit trail) is an internal document and is not part of the published set.
 
 ## Why this review exists
 
@@ -70,7 +76,7 @@ times.
 
 | File | Content |
 |---|---|
-| `security-review-report-v142.md` | Consolidated final report for v1.42 |
+| `security-review-report-v142.md` | Consolidated final report for v1.42 - **rev2 (19.12.2026)**: independent white-box re-verification (DeepSeek-v4.1-Flash) of all 164 documented findings against the v1.40 baseline and both v1.42 trees; counts, statuses and code references corrected |
 | `s-002.md` | S-002 (secure password reset): implementation plan - design only, not implemented |
 | `s-002-psk-reset.md` | S-002: owner discussion record and design fork (documents the deferral decision) |
 | `mcx-port-review.md` | Cortex-M port review (MCX-N947 vs. AM335x) |
@@ -79,8 +85,11 @@ times.
 
 Raw round reports, benchmark plans, probes and score sheets are archived in
 the private `wbt/` directory (not published). The public source export of this
-directory carries the durable subset: report, the two S-002 design docs and
-this readme; the findings registry and the port review stay internal.
+directory carries the durable subset: the report, the port review, the two
+S-002 design docs and this readme; the findings registry stays internal.
+Revision snapshots of the report (`security-review-report-v142-pre-rev1.md`,
+`security-review-report-v142-rev1.md`) are working-copy backups and stay
+internal as well.
 
 ## Personal conclusion
 
